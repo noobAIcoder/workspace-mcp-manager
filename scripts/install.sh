@@ -879,7 +879,7 @@ validate_declarations_with_python() {
   [[ -d "$registry" ]] || return 0
   while IFS= read -r -d '' declaration; do
     INSTANCE_COUNT=$((INSTANCE_COUNT + 1))
-    if ! output=$(PYTHONDONTWRITEBYTECODE=1 MANAGER_SRC="$source" "$python" -I -S -c \
+    if ! output=$(MANAGER_SRC="$source" "$python" -B -I -S -c \
         'import os,sys; sys.path.insert(0,os.environ["MANAGER_SRC"]); from workspace_mcp_manager.domain import DesiredInstance; DesiredInstance.from_json(sys.stdin.read())' \
         <"$declaration" 2>&1); then
       INSTANCES_VALID=false

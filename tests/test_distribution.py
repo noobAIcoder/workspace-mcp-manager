@@ -168,7 +168,7 @@ class DistributionFixture:
 
     def _build_repo(self) -> None:
         self.repo.mkdir(parents=True)
-        shutil.copytree(ROOT / "src", self.repo / "src")
+        shutil.copytree(ROOT / "src", self.repo / "src", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(ROOT / "pyproject.toml", self.repo / "pyproject.toml")
         shutil.copy2(ROOT / "requirements-tui.lock", self.repo / "requirements-tui.lock")
         shutil.copy2(ROOT / "bootstrap.sh", self.repo / "bootstrap.sh")
@@ -755,10 +755,13 @@ class DistributionTransactionTests(unittest.TestCase):
             fixture = DistributionFixture(Path(directory))
             installed = fixture.run()
             self.assertEqual(installed.returncode, 0, installed.stderr)
+            # Force the check to import the installed declaration parser.
+            fixture.write_release_a_declaration()
             before_prefix = snapshot_tree(fixture.prefix)
             before_state = snapshot_tree(fixture.home / ".local/state/workspace-mcp-manager")
             checked = fixture.run("--check")
             self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(json.loads(checked.stdout)["instance_count"], 1)
             self.assertEqual(snapshot_tree(fixture.prefix), before_prefix)
             self.assertEqual(snapshot_tree(fixture.home / ".local/state/workspace-mcp-manager"), before_state)
 
