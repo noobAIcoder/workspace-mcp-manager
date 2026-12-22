@@ -311,7 +311,7 @@ opening the instance manager, returning to setup, or exiting; explicit
 `--configure` retains its existing behavior. Results distinguish completion,
 cancellation, blocking, and interruption, and identify actionable next steps.
 
-Full release IDs, runtime versions, selected account home/prefix, prerequisites,
+Full release IDs, selected account home/prefix, prerequisites,
 and technical diagnostics belong in Installation details. Verified product
 versions MAY appear in summaries; unavailable versions remain unknown. Check
 reports add nullable `installed_product_version` and `candidate_product_version`
@@ -487,3 +487,16 @@ report pending maintenance transactions as requiring recovery. Direct install
 requests without acquisition provenance MUST fail before acquiring the mutation
 lock and identify the remote and local setup entry points. Acquisition frontends
 MUST terminate on interrupt or termination signals after temporary cleanup.
+
+### Update version comparison
+
+Update review MUST show installed and selected-release versions for manager,
+Python, uv, coding-tools-mcp, and tunnel-client. Check reports add nullable
+`installed_component_versions` and `candidate_component_versions` maps. Missing
+evidence is Unknown; only verified absence permits Not installed. Numeric dotted
+versions compare numerically with trailing-zero normalization; Python numeric
+build dates compare when base versions match. Unsupported unequal versions are
+incomparable. Known downgrades MUST warn before default-Cancel confirmation,
+without blocking confirmed installation. Release identity remains authoritative
+for Already current; equal version strings do not establish artifact equality.
+Menu opening remains local and explains that availability requires inspection.

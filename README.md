@@ -573,3 +573,9 @@ Recovery data and protected archives live under
 credential file is retained at its original location so that reference stays
 valid. Source changes and fixture tests do not establish live migration
 qualification; see `reports/legacy-import-work.md` for observed evidence.
+
+Update review compares installed manager and bundled runtime versions with the
+selected release. Newer, Same version, Older, and Unknown labels describe version
+direction; Older produces a warning before confirmation. These are the selected
+release’s supported versions, not latest upstream versions. Existing instance
+runtime paths change only through the separate instance-refresh task.

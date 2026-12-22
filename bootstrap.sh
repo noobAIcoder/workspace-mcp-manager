@@ -318,6 +318,7 @@ setup_render_menu() {
     local short_error="${inspection_error%%$'\n'*}"
     printf 'Inspection: %.160s\n' "$short_error"
   fi
+  printf 'Release availability has not been checked. Choose option 1 to inspect the selected release.\n'
   local primary='Install manager' open='Open instance manager'
   case "$ownership" in
     recognized_existing) primary='Upgrade manager installation' ;;
@@ -817,10 +818,39 @@ if $CHECK_REMOTE || $REVIEW; then
   setup_preview_summary <<<"$preview"
   local_lock="$CHECKOUT/install-versions.lock"
   if [[ "$(uname -m)" == aarch64 && -f "$CHECKOUT/install-versions.aarch64.lock" ]]; then local_lock="$CHECKOUT/install-versions.aarch64.lock"; fi
-  python3 - "$local_lock" <<'PYVERSIONS'
-import json,sys
-for name,component in json.load(open(sys.argv[1]))["components"].items():
- print(name+": "+component["version"])
+  python3 - "$local_lock" "$preview" <<'PYVERSIONS'
+import json,re,sys
+p=json.loads(sys.argv[2])
+installed=p.get("installed_component_versions") or {}
+candidate=p.get("candidate_component_versions")
+if candidate is None:
+ candidate={k:v["version"] for k,v in json.load(open(sys.argv[1]))["components"].items()}
+def compare(old,new,python=False):
+ if p.get("ownership")=="absent": return "Not installed"
+ if not isinstance(old,str) or not isinstance(new,str) or not old or not new: return "Unknown"
+ if old==new: return "Same version"
+ pattern=r"([0-9]+(?:\.[0-9]+)*)(?:\+([0-9]{8}))?" if python else r"([0-9]+(?:\.[0-9]+)*)"
+ a,b=re.fullmatch(pattern,old),re.fullmatch(pattern,new)
+ if not a or not b: return "Unknown"
+ if python and bool(a[2])!=bool(b[2]): return "Unknown"
+ x,y=[int(v) for v in a[1].split(".")],[int(v) for v in b[1].split(".")]
+ n=max(len(x),len(y)); x+= [0]*(n-len(x)); y+= [0]*(n-len(y))
+ if python and x==y and a[2]: x.append(int(a[2])); y.append(int(b[2]))
+ return "Newer" if y>x else "Older" if y<x else "Same version"
+print("Versions bundled with the selected release (not latest upstream):")
+print(f'{"Component":<18} {"Installed":<24} {"Selected release":<24} Comparison')
+rows=[("Manager",p.get("installed_product_version"),p.get("candidate_product_version"),False)]
+for key,label in [("python","Python"),("uv","uv"),("coding_tools_mcp","coding-tools-mcp"),("tunnel_client","tunnel-client")]:
+ rows.append((label,installed.get(key),candidate.get(key),key=="python"))
+downgrades=[]
+for label,old,new,is_python in rows:
+ result=compare(old,new,is_python)
+ print(f'{label:<18} {str(old or "Unknown"):<24} {str(new or "Unknown"):<24} {result}')
+ if result=="Older": downgrades.append(label)
+if downgrades: print("WARNING: selected release downgrades: "+", ".join(downgrades))
+if p.get("installed_distribution_id") and p.get("candidate_distribution_id") and p["installed_distribution_id"]!=p["candidate_distribution_id"]:
+ print("Different release; matching version numbers do not imply identical artifacts.")
+print("The manager and bundled components are installed together. Existing instance runtime paths remain unchanged unless you select instance refresh (option 6).")
 PYVERSIONS
   if [[ "$(json_value recovery_required <<<"$preview")" == True ]]; then die "recover the interrupted operation before continuing"; fi
   if [[ "$(json_value install_required <<<"$preview")" == False ]]; then
