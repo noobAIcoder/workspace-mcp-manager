@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import pty
+import select
 import shutil
 import stat
 import subprocess
@@ -102,6 +103,19 @@ def fake_gh(path: Path, *, version: str = "2.45.0") -> None:
         encoding="utf-8",
     )
     path.chmod(0o755)
+
+
+def read_pty(fd: int, deadline: float) -> bytes:
+    """Bound terminal reads and treat Linux PTY closure (EIO) as EOF."""
+    ready, _, _ = select.select([fd], [], [], max(0, deadline - time.monotonic()))
+    if not ready:
+        raise TimeoutError("Timed out waiting for the GitHub credential helper")
+    try:
+        return os.read(fd, 4096)
+    except OSError as exc:
+        if exc.errno == errno.EIO:
+            return b""
+        raise
 
 
 class ManagedEnvironmentTests(unittest.TestCase):
@@ -322,6 +336,41 @@ class ProjectionAndVerificationTests(unittest.TestCase):
             self.assertEqual(payload["operation"]["outcome"], "succeeded")
             self.assertEqual(payload["status"]["authentication"]["state"], "authenticated")
             self.assertEqual(payload["status"]["verification"]["profile"], "passed")
+
+    @unittest.skipUnless(hasattr(pty, "fork"), "PTY support unavailable")
+    def test_configure_prompts_outside_checkout_without_pythonpath(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service, desired = self._service_with_fake_gh(root)
+            try:
+                child, fd = pty.fork()
+            except OSError as exc:
+                self.skipTest(f"PTY allocation unavailable: {exc}")
+            if child == 0:
+                try:
+                    # The installed launcher adds manager/src to its own sys.path only.
+                    os.chdir(root)
+                    os.environ.pop("PYTHONPATH", None)
+                    result = service.configure("sample")
+                    os._exit(0 if result["ok"] else 1)
+                except BaseException:
+                    os._exit(2)
+
+            try:
+                prompt = bytearray()
+                deadline = time.monotonic() + 10
+                while b"Token:\r\n> " not in prompt:
+                    chunk = read_pty(fd, deadline)
+                    self.assertTrue(chunk, "Configure exited before the GitHub token prompt")
+                    prompt.extend(chunk)
+                os.write(fd, SENTINEL.encode() + b"\n")
+                while read_pty(fd, deadline):
+                    pass
+            finally:
+                os.close(fd)
+                _, status = os.waitpid(child, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+            self.assertTrue((Path(desired.github.config_dir or "") / "hosts.yml").is_file())
 
     def test_external_verify_is_unavailable_without_provider_execution(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -681,17 +730,6 @@ class CandidateAuthorityTests(unittest.TestCase):
 
 
 class VisibleCredentialHelperTests(unittest.TestCase):
-    @staticmethod
-    def _read_pty(fd: int) -> bytes:
-        """Treat Linux PTY master EIO after slave closure as end-of-file."""
-
-        try:
-            return os.read(fd, 4096)
-        except OSError as exc:
-            if exc.errno == errno.EIO:
-                return b""
-            raise
-
     @unittest.skipUnless(hasattr(pty, "fork"), "PTY support unavailable")
     def test_visible_pty_input_reaches_fake_gh_only_through_stdin(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -744,7 +782,7 @@ class VisibleCredentialHelperTests(unittest.TestCase):
             try:
                 deadline = time.monotonic() + 5
                 while b"Token:\r\n> " not in transcript and time.monotonic() < deadline:
-                    chunk = self._read_pty(fd)
+                    chunk = read_pty(fd, deadline)
                     if not chunk:
                         break
                     transcript.extend(chunk)
@@ -758,7 +796,7 @@ class VisibleCredentialHelperTests(unittest.TestCase):
                 self.assertIn(b"Pull requests: Read and write", transcript)
                 os.write(fd, SENTINEL.encode() + b"\n")
                 while time.monotonic() < deadline:
-                    chunk = self._read_pty(fd)
+                    chunk = read_pty(fd, deadline)
                     if not chunk:
                         break
                     transcript.extend(chunk)

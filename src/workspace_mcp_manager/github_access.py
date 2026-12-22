@@ -1031,8 +1031,14 @@ class GithubAccessService:
         helper_env = dict(os.environ)
         for key in MANAGED_GITHUB_ENV_REMOVE:
             helper_env.pop(key, None)
+        # The installed launcher adds manager/src only to its own sys.path.
+        # Resolve -m from this same package root without environment, site
+        # packages or bytecode writes to the immutable release.
         helper_argv = [
             sys.executable,
+            "-B",
+            "-E",
+            "-S",
             "-m",
             "workspace_mcp_manager.github_auth_helper",
             "--instance-id",
@@ -1053,6 +1059,7 @@ class GithubAccessService:
         try:
             completed = subprocess.run(
                 helper_argv,
+                cwd=Path(__file__).resolve().parents[1],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
