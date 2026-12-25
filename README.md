@@ -205,9 +205,9 @@ installed executables, and historical releases referenced by existing
 instances or services are preserved. There is no separate manager-upgrade
 step or second uninstall confirmation.
 
-The previous bulk-upgrade and "install and configure everything" menu actions
-are retired. New instance deployments use the existing TUI and external,
-manually installed runtime executables.
+The setup menu installs Manager alone. Use **Manage Components** in the
+instance TUI to install Coding Tools MCP independently. The tunnel stays
+external. Existing manual installations remain supported.
 
 The installer does not automatically launch the TUI. Use
 `workspace-mcp-manager-tui` from any working directory after installation.
@@ -250,11 +250,78 @@ Existing instance declarations, runtime paths, credentials, ports, and
 service states are preserved during manager-only updates. A pending historical
 instance upgrade, if present, remains recoverable via the Maintenance menu.
 
-The public manager also exposes `instance upgrade preview --all`,
-`instance upgrade apply --preview PATH --expected-preview-fingerprint VALUE`, and
-`instance upgrade recover`. Run these from the installed target distribution.
-Preview is read-only; apply requires the complete reviewed JSON and its matching
-fingerprint. Progress is written to stderr and the final result remains JSON.
+### Install or update Coding Tools MCP
+
+Run **Manage Components → Install/update MCP** or the following installed
+command as the regular WSL or native Linux account with user systemd active.
+
+```sh
+workspace-mcp-manager host tools mcp --pretty
+workspace-mcp-manager host components --pretty
+```
+
+This downloads the exact hashed wheels from PyPI and uses Manager's uv,
+Git and the host's `/usr/bin/python3`. A private installation under
+`~/.local/share/workspace-mcp-manager/mcp/` survives Manager upgrades.
+New instances receive its concrete executable path. The existing instances
+and their services stay unchanged. Repeating an identical build works offline.
+The inventory distinguishes the qualified build from upstream updates.
+
+The three patches preserve one hour of bounded in-memory command retention,
+toolchain and enforcement diagnostics, and trusted Landlock read access to
+local accounts and the exact dpkg metadata documented in
+[the distribution specification](specs/standalone-distribution.md).
+No additional access roots are needed. For the next upstream release, review
+each patch against the exact wheel, drop upstream equivalents and update the
+dependency lock, output hashes, supported versions and tests together.
+
+### Verify a candidate on WSL
+
+From this source revision, after the installation above, run the following
+as the regular account with PostgreSQL 17 server and client already installed.
+
+```sh
+binary=$(workspace-mcp-manager host tools mcp | python3 -c 'import json,sys; print(json.load(sys.stdin)["binary"])')
+"${binary%/*}/python" -IB tests/verify_mcp.py --postgres
+```
+
+The test uses a disposable trusted MCP runtime. It requires active Landlock,
+checks unrelated read and write denials, and runs a private PostgreSQL server
+with TCP disabled. It uses only its own data directory, socket and process.
+This test covers the candidate. Check the actual instance again after migration.
+
+### Switch existing instances during an idle window
+
+Choose **Manage Instances → Update MCP**. Select one or several instances
+with Space, or choose **All**. Review the target and restart list. Each
+running instance loses its current MCP session and any active commands
+during its MCP and tunnel restart. Stopped instances stay stopped. Absent
+instances receive only a declaration change. Unselected instances stay on
+their existing executable. Manager skips instances already at the target.
+
+The equivalent CLI preview uses one `--instance ID` per selection, or
+`--all` in place of the selections. Run from the installed Manager.
+
+```sh
+review=$(mktemp)
+workspace-mcp-manager instance upgrade preview --mcp --instance example --pretty > "$review"
+cat "$review"
+```
+
+After reviewing the complete plan, apply that same file and fingerprint.
+
+```sh
+fingerprint=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fingerprint"])' "$review")
+workspace-mcp-manager instance upgrade apply --preview "$review" --expected-preview-fingerprint "$fingerprint"
+rm -f -- "$review"
+```
+
+On failure the batch stops. Manager restores the affected instance and keeps
+successful switches. Use `workspace-mcp-manager instance upgrade recover` for
+an interrupted transaction or failed restoration. An old managed environment
+is retained while referenced or when inspection fails. Repeat the install
+command to retry cleanup. Finish the previous rollout before starting a third
+build. Manual installations and legacy bundled releases remain untouched.
 
 Uninstall requires typing `UNINSTALL`. It first removes instance deployments
 through the normal lifecycle reconciler. If any removal fails, the manager
@@ -379,8 +446,8 @@ New manager-only release manifests use schema version 4 and declare only
 their internal Python and uv dependencies. Historical schema version 3
 bundled releases remain valid for inspection and rollback. Textual remains
 hash-locked to the manager release. The **Manage Components** TUI provides
-read-only discovery and manual instructions; upstream version checking occurs
-only when requested.
+local discovery, explicit MCP installation and manual instructions.
+Upstream version checking occurs only when requested.
 
 Version/release inspection:
 
@@ -404,8 +471,8 @@ bash scripts/setup-local.sh
 
 The numbered menu installs or updates only the manager, pinned Python, uv,
 and Textual. It preserves existing instance declarations, service configuration,
-and runtime paths. MCP and tunnel runtime installation and updates are manual,
-outside the TUI. Codex CLI, GitHub CLI, Node, and OS packages are excluded.
+and runtime paths. MCP installation is a separate operation. The tunnel,
+Codex CLI, GitHub CLI, Node, and OS packages are excluded.
 
 The launcher detects SSH/HTTPS origins and the current commit automatically.
 Local installation inputs, including edits and new package files, are captured in an isolated immutable snapshot. It also supports

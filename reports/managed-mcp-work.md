@@ -34,3 +34,31 @@ trusted runtime on a Landlock host. Check UID, dpkg, private temporary
 storage, unrelated denials and a disposable socket-only PostgreSQL query.
 Record observed failures and pending live checks separately. No broadening
 of access roots, product data changes or changes to running user instances.
+
+## Implementation and checks
+
+Specification and test plan `db24356` preceded failing regression tests
+`491d3f7`. The stock locked 0.5.0 wheel had 300-second retention and
+lacked both the trusted metadata rules and the descriptor type checks.
+The implementation uses that wheel with three Manager-owned patches.
+Commit `00afa86` includes the final process-inspection guard.
+
+| Check | Result |
+| --- | --- |
+| WSL2, Kesharo connector before deployment | Trusted 0.5.0, Landlock enabled, ABI 7. UID 1000 had no name. Reading dpkg status failed. PostgreSQL 17.12 could report its version but initdb could not resolve its user. Node was absent from the effective command PATH. |
+| Policy inspection | The upstream trusted Landlock rules omit the account and dpkg data. This blocks implicit reads inside permitted commands. A Manager workspace grant would apply too broadly. |
+| Focused local suite | 236 passed. Real locked wheels installed with uv from an offline wheelhouse. Patched runtime tests checked retention, diagnostics, trusted and safe access masks and substitution rejection. The optional PostgreSQL case requires a Landlock host. |
+| Managed ARM Ubuntu 24.04 | 142 passed, 3 skipped. Covered component navigation, install and upgrade, default selection, migration, recovery, generation and socket-dependent tests. |
+| Isolated distribution exercise on ARM | Passed on `f10c62a` with real GitHub acquisition, release verification, independent PyPI provisioning, repeat install and unchanged upgrade. The final script pins installed upgrade checks to the exact resolved SHA. |
+| Broader regression runs | One existing Python bootstrap menu expectation failed locally. Two socket cases blocked by this executor passed on ARM. Two existing Textual interaction failures also reproduced with baseline code on ARM. |
+
+## Pending host acceptance
+
+ManagerQual was unavailable. This executor lacks active Landlock, and an
+already confined server cannot grant a child access denied to its parent.
+The WSL candidate check must run in the regular account shell as documented
+in README. After an idle-window switch, repeat the account, package,
+private temp, unrelated denial and Unix-socket PostgreSQL checks through the
+actual connector. Confirm the selected binary survives regeneration. No
+operator instance was migrated and no application, database or D3 trial
+was touched. The diagnostic patch leaves PATH unchanged.
