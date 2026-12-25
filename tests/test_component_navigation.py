@@ -65,6 +65,32 @@ class ComponentNavigationTests(unittest.TestCase):
                 self.assertIsInstance(app.screen, DashboardScreen)
         asyncio.run(run())
 
+    def test_select_and_review_only_idle_instances_before_apply(self):
+        from textual.widgets import SelectionList
+        async def run():
+            client = FakeClient()
+            preview = {"ok": True, "fingerprint": "reviewed", "mcp_binary": "/managed/bin/coding-tools-mcp",
+                       "instances": [{"instance_id": "one", "original": {
+                           "mcp": {"binary": "/old"}, "lifecycle": {"runtime": "running"}}}]}
+            client.preview_mcp = mock.Mock(return_value=preview)
+            client.apply_mcp = mock.Mock(return_value={"ok": True})
+            app = build_app(client, initial_load=False)
+            async with app.run_test(size=(112, 38)) as pilot:
+                app.screen.instance_ids = ["one", "two"]
+                app.screen.query_one("#update-mcp", Button).press()
+                await pilot.pause()
+                selected = app.screen.query_one(SelectionList)
+                selected.deselect_all().select("one")
+                app.screen.query_one("#review-mcp", Button).press()
+                await pilot.pause()
+                client.preview_mcp.assert_called_once_with(["one"])
+                client.apply_mcp.assert_not_called()
+                self.assertIn("Restart MCP and tunnel", app.screen.message)
+                app.screen.query_one("#cancel", Button).press()
+                await pilot.pause()
+                client.apply_mcp.assert_not_called()
+        asyncio.run(run())
+
     def test_copy_commands_over_ssh_reports_request_not_confirmed_delivery(self) -> None:
         async def run() -> None:
             app = build_app(FakeClient(), initial_load=False, show_main_menu=True)

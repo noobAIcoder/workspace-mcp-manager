@@ -28,6 +28,7 @@ from textual.widgets import (
     Label,
     RichLog,
     Select,
+    SelectionList,
     Static,
     TabbedContent,
     TabPane,
@@ -536,7 +537,7 @@ class MainMenuScreen(BaseScreen):
 
 
 class ComponentsScreen(BaseScreen):
-    """Read-only inventory with manual commands; no installation actions."""
+    """Component inventory and the independent MCP installer."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -548,7 +549,7 @@ class ComponentsScreen(BaseScreen):
         yield Header()
         with Vertical(classes="page"):
             yield Static("[b]Manage Components[/b]", classes="title")
-            yield Static("Install and update runtimes manually outside the TUI.", classes="card")
+            yield Static("Installing MCP leaves existing instances unchanged.", classes="card")
             yield DataTable(id="component-rows", cursor_type="row", zebra_stripes=True)
             yield Static("Select a component to see its path and official instructions.", id="component-detail", classes="card")
             yield TextArea("", read_only=True, id="component-instructions")
@@ -557,6 +558,7 @@ class ComponentsScreen(BaseScreen):
                 yield Button("Show in terminal", id="component-show")
                 yield Button("Open documentation", id="component-docs")
             with Horizontal(classes="actions"):
+                yield Button("Install/update MCP", id="component-install-mcp", classes="mutation-action")
                 yield Button("Refresh local", id="component-refresh")
                 yield Button("Check upstream", id="component-upstream")
                 yield Button("Back", id="component-back")
@@ -612,7 +614,9 @@ class ComponentsScreen(BaseScreen):
                     continue
                 users = installation.get("used_by", [])
                 table.add_row(
-                    name, str(installation.get("version") or "unknown"), str(latest),
+                    name, str(installation.get("version") or "unknown")
+                    + (f" · {installation['patch_revision'][:12]}" if installation.get('patch_revision') else ""),
+                    str(latest),
                     str(installation.get("status") or "unknown"),
                     ", ".join(users) if isinstance(users, list) and users else "—",
                 )
@@ -640,6 +644,8 @@ class ComponentsScreen(BaseScreen):
             f"Component: {self.selected_name}\n"
             + f"Executables: {', '.join(paths) if paths else 'not detected'}\n"
             + f"Documentation: {url}"
+            + (f"\nQualified MCP {entry['qualified_version']} · patch {entry['patch_revision'][:12]}"
+               if entry.get("qualified_version") else "")
             + (f"\nUpstream: {upstream_error}" if upstream_error else "")
         )
         commands = entry.get("manual_commands")
@@ -682,6 +688,8 @@ class ComponentsScreen(BaseScreen):
     @on(Button.Pressed)
     def button_pressed(self, event: Button.Pressed) -> None:
         match event.button.id:
+            case "component-install-mcp":
+                self.manager_app.start_mutation("Install/update MCP", "@mcp", self.client.install_mcp)
             case "component-refresh":
                 self.refresh_authoritative()
             case "component-upstream":
@@ -711,6 +719,34 @@ class ComponentsScreen(BaseScreen):
                 self.app.pop_screen()
 
 
+class McpSelection(ModalScreen[list[str]]):
+    CSS = """
+    McpSelection { align: center middle; }
+    #mcp-box { width: 70; max-width: 95%; height: 80%; padding: 1 2; border: round $accent; background: $surface; }
+    """
+
+    def __init__(self, names: list[str], current: str | None):
+        super().__init__()
+        self.options = [(iid, iid, iid == current) for iid in names]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="mcp-box"):
+            yield Static("[b]Update MCP[/b]\nSelect idle instances. Space toggles a row.")
+            yield SelectionList(*self.options)
+            with Horizontal(classes="actions"):
+                yield Button("All", id="all-mcp")
+                yield Button("Cancel", id="cancel")
+                yield Button("Preview", id="review-mcp", variant="primary")
+
+    @on(Button.Pressed)
+    def pressed(self, event: Button.Pressed) -> None:
+        choices = self.query_one(SelectionList)
+        if event.button.id == "all-mcp":
+            choices.select_all()
+        else:
+            self.dismiss(list(choices.selected) if event.button.id == "review-mcp" else [])
+
+
 class DashboardScreen(BaseScreen):
     def __init__(self) -> None:
         super().__init__()
@@ -727,6 +763,7 @@ class DashboardScreen(BaseScreen):
             with Horizontal(classes="actions"):
                 yield Button("Open", id="open", variant="primary")
                 yield Button("New instance", id="new")
+                yield Button("Update MCP", id="update-mcp", classes="mutation-action")
                 yield Button("Host", id="host")
                 yield Button("Refresh", id="refresh")
             yield Static("", id="screen-status")
@@ -814,6 +851,36 @@ class DashboardScreen(BaseScreen):
         if instance_id:
             self.app.push_screen(InstanceScreen(instance_id))
 
+    @work(thread=True, exit_on_error=False)
+    def review_mcp(self, selected: list[str]) -> None:
+        if not selected:
+            return
+        try:
+            preview = self.client.preview_mcp(selected)
+        except TuiError as exc:
+            self.app.call_from_thread(self.set_status, str(exc))
+            return
+        self.app.call_from_thread(self.confirm_mcp, preview)
+
+    def confirm_mcp(self, preview: Mapping[str, Any]) -> None:
+        if self.app.screen is not self:
+            return
+        rows = preview["instances"]
+        if not rows:
+            self.set_status("Selected instances already use this MCP build")
+            return
+        names = ", ".join(row["instance_id"] for row in rows)
+        running = ", ".join(row["instance_id"] for row in rows
+                            if row["original"]["lifecycle"]["runtime"] == "running")
+        message = f"Switch {names} to {preview['mcp_binary']}."
+        if running:
+            message += f"\n\nRestart MCP and tunnel sequentially for {running}. Active commands will stop."
+        self.app.push_screen(
+            ConfirmModal("Update MCP", message),
+            lambda ok: self.manager_app.start_mutation("Update MCP", "@mcp",
+                                                       lambda: self.client.apply_mcp(preview)) if ok else None,
+        )
+
     @on(DataTable.RowSelected, "#instances")
     def row_selected(self, event: DataTable.RowSelected) -> None:
         row = event.cursor_row
@@ -825,6 +892,11 @@ class DashboardScreen(BaseScreen):
         match event.button.id:
             case "open":
                 self.open_selected()
+            case "update-mcp":
+                if self.instance_ids:
+                    self.app.push_screen(McpSelection(self.instance_ids, self.selected_instance()), self.review_mcp)
+                else:
+                    self.set_status("Refresh the instance list before updating MCP")
             case "new":
                 self.app.push_screen(NewInstanceScreen())
             case "host":
@@ -2663,7 +2735,8 @@ class WorkspaceManagerApp(App[None]):
 
     def _screen_busy(self, instance_id: str, busy: bool, *, uncertain: bool = False) -> None:
         screen = self.screen
-        if getattr(screen, "instance_id", None) == instance_id and isinstance(screen, BaseScreen):
+        if isinstance(screen, BaseScreen) and (getattr(screen, "instance_id", None) == instance_id
+                                               or instance_id == "@mcp"):
             screen.set_mutation_busy(busy, uncertain=uncertain)
 
     def mark_authority_verified(self, instance_id: str) -> None:
@@ -2689,8 +2762,11 @@ class WorkspaceManagerApp(App[None]):
             self.call_from_thread(self._mark_unknown, label, instance_id, exc)
             self.client.wait_for_uncertain_mutation(instance_id)
             try:
-                self.client.summary(instance_id)
-                self.client.plan(instance_id)
+                if instance_id == "@mcp":
+                    self.client.component_inventory()
+                else:
+                    self.client.summary(instance_id)
+                    self.client.plan(instance_id)
             except TuiError as refresh_exc:
                 self.call_from_thread(self._resolution_failed, label, instance_id, refresh_exc)
                 return

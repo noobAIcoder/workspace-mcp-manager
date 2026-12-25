@@ -32,6 +32,27 @@ from tests.helpers import sample_instance
 
 
 class ManagerClientTests(unittest.TestCase):
+    def test_mcp_actions_use_public_cli_and_exact_review(self):
+        client = ManagerClient("/opt/bin/workspace-mcp-manager")
+        preview = {"ok": True, "fingerprint": "expected", "instances": []}
+        calls = []
+        def invoke(*args, **kwargs):
+            calls.append(args)
+            if 'apply' in args:
+                path = Path(args[args.index('--preview') + 1])
+                self.assertEqual(json.loads(path.read_text()), preview)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(args[-2:], ('--expected-preview-fingerprint', 'expected'))
+                self.assertTrue(kwargs['mutation'])
+            return ManagerInvocation(args, 0, preview)
+        with patch.object(client, 'invoke', side_effect=invoke):
+            client.install_mcp()
+            client.apply_mcp(client.preview_mcp(['one', 'two']))
+        self.assertEqual(calls[0], ('host', 'tools', 'mcp'))
+        self.assertEqual(calls[1], ('instance', 'upgrade', 'preview', '--mcp', '--instance', 'one',
+                                    '--instance', 'two'))
+        self.assertFalse(Path(calls[-1][4]).exists())
+
     def test_cli_version_is_read_from_manager_executable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "workspace-mcp-manager"

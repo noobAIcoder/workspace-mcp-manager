@@ -503,6 +503,35 @@ class ManagerClient:
     def host_doctor(self) -> Mapping[str, Any]:
         return self.invoke("host", "doctor", timeout=LONG_READ_TIMEOUT_SECONDS).payload
 
+    def install_mcp(self) -> Mapping[str, Any]:
+        return self.invoke("host", "tools", "mcp", mutation=True, mutation_key="@mcp",
+                           timeout=240, require_ok=True).payload
+
+    def preview_mcp(self, selected: list[str]) -> Mapping[str, Any]:
+        if not selected:
+            raise TuiError("Select at least one instance")
+        args = [value for iid in selected for value in ("--instance", iid)]
+        result = self.invoke("instance", "upgrade", "preview", "--mcp", *args,
+                             timeout=LONG_READ_TIMEOUT_SECONDS).payload
+        if not result.get("ok"):
+            errors = [f"{row['instance_id']}: {error}" for row in result.get("instances", [])
+                      for error in row["errors"]]
+            raise TuiError(" / ".join(errors) or "MCP upgrade preview blocked")
+        return result
+
+    def apply_mcp(self, preview: Mapping[str, Any]) -> Mapping[str, Any]:
+        path = self._candidate_file(preview)
+        try:
+            result = self.invoke("instance", "upgrade", "apply", "--preview", str(path),
+                                 "--expected-preview-fingerprint", str(preview["fingerprint"]),
+                                 mutation=True, mutation_key="@mcp", timeout=3610).payload
+            if not result.get("ok"):
+                action = "Previous runtime restored" if result.get("rolled_back") else "Check recovery status"
+                raise TuiError(f"{action}. {result.get('error', 'Update failed')}")
+            return result
+        finally:
+            path.unlink(missing_ok=True)
+
     @staticmethod
     def _candidate_file(desired: Mapping[str, Any]) -> Path:
         fd, raw_path = tempfile.mkstemp(prefix="workspace-mcp-manager-tui-", suffix=".json")
