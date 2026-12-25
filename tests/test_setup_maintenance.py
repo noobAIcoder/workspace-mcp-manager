@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -165,6 +167,75 @@ class MaintenanceTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 self.service.preview('prune')
         self.assertTrue(self.b.is_dir())
+
+    @contextmanager
+    def process_fixture(self, argv=b'unrelated', error=errno.EACCES):
+        # Keep the real filesystem and kernel executable-use checks. Only the
+        # process listing, executable link and empty user bus are simulated.
+        process = self.home / '1234'
+        process.mkdir(exist_ok=True)
+        (process / 'cmdline').write_bytes(argv)
+        iterdir, readlink = Path.iterdir, os.readlink
+
+        def link(path, *args, **kwargs):
+            if path == process / 'exe':
+                raise OSError(error, 'protected')
+            return readlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'iterdir', lambda p: iter([process]) if p == Path('/proc') else iterdir(p)), \
+                mock.patch('os.readlink', link), \
+                mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')):
+            yield
+
+    def test_prune_protected_process_rechecks_real_binary_before_removal(self):
+        self.unified()
+        binary = self.b / 'bin/workspace-mcp-manager'
+        shutil.copyfile(shutil.which('sleep'), binary)
+        manifest = self.b / 'install.json'
+        data = json.loads(manifest.read_text())
+        row = next(r for r in data['content_manifest'] if r['path'] == 'bin/workspace-mcp-manager')
+        row['sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(data))
+        before = binary.stat()
+        with self.process_fixture():
+            review = self.service.preview('prune')
+            self.assertEqual(review['candidates'], [self.b.name])
+            with subprocess.Popen(['sleep', '60'], executable=binary) as child:
+                try:
+                    with self.assertRaisesRegex(MaintenanceError, 'still referenced'):
+                        self.service.apply(review, 'PRUNE')
+                    self.assertTrue(binary.exists())
+                finally:
+                    child.terminate()
+            self.assertEqual(binary.stat().st_ctime_ns, before.st_ctime_ns)
+            self.assertEqual(self.service.apply(review, 'PRUNE')['removed'], [self.b.name])
+            self.assertFalse(self.b.exists())
+            self.assertTrue(self.a.exists())
+
+    def test_cmdline_reference_survives_denied_or_disappearing_exe(self):
+        self.unified()
+        for error in (errno.EACCES, errno.EPERM, errno.ENOENT, errno.ESRCH):
+            with self.subTest(error=error), self.process_fixture(os.fsencode(self.b) + b'/bin/tool', error):
+                with self.assertRaisesRegex(MaintenanceError, 'process:1234'):
+                    self.service.preview('prune')
+        self.assertTrue(self.b.exists())
+
+    def test_unexpected_exe_failure_blocks_without_disclosing_arguments(self):
+        self.unified()
+        with self.process_fixture(b'private-argument', errno.EIO):
+            with self.assertRaisesRegex(MaintenanceError, '1234.*exe.*EIO') as caught:
+                self.service.preview('prune')
+            self.assertNotIn('private-argument', str(caught.exception))
+
+    def test_protected_process_never_follows_external_executable_links(self):
+        link = self.b / 'external'
+        link.symlink_to(shutil.which('sleep'))
+        with self.process_fixture(), subprocess.Popen(['sleep', '60']) as child:
+            try:
+                refs = self.service.runtime_references({}, [str(self.b)], require_complete=True)
+                self.assertFalse(any(str(self.b) in value for value in refs.values()))
+            finally:
+                child.terminate()
 
     def test_prune_handles_legacy_default_and_detects_modified_receipts(self):
         from workspace_mcp_manager import managed_mcp as managed

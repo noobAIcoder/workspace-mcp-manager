@@ -49,3 +49,24 @@ packages, denied directory reads, ran a private socket-only query with TCP
 disabled and shut down and removed the temporary cluster. This pre-migration
 result does not qualify the new installation. The final WSL upgrade, bundled
 PostgreSQL check, actual instance migration and removal remain operator steps.
+
+## Process inspection during retirement
+
+### TODO_SDD
+
+The operator reported a cleanup failure on 7065e61. Revision 2, rule 4 of
+the standalone distribution specification remains sufficient. An unrelated
+protected process must not prevent verified removal. A real reference or
+incomplete evidence must prevent removal. The defect is in the scanner.
+Keep the same activation, migration, receipt, locking and review contracts.
+
+### TODO_TDD
+
+The previous tests cover unavailable process listings, unreadable argument
+lists, health checks, stale previews and explicit references. They do not
+exercise a denied executable link with readable arguments. Reproduce this
+with an unrelated process and with a candidate launched between preview
+and apply. Preserve argument matches even on process exit. Verify that
+unknown errors block deletion and diagnostics identify the failing check
+without printing command lines. Exercise the real Linux busy-file check,
+a disposable installation and cleanup through the existing installer.
