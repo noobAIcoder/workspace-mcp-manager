@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # Shared interpreter selection. This file never mutates the distribution.
+# The installed upgrader lends its Python to the candidate installer. First
+# imports (e.g. tarfile) must not add cache files to that finalized release.
+export PYTHONDONTWRITEBYTECODE=1
+
 select_bootstrap_python() {
   local minimum=$1 candidate
   for candidate in "${BASH_SOURCE[0]%/*}/../runtimes/python/bin/python3" \
