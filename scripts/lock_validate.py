@@ -42,10 +42,8 @@ if sys.argv[3] and data["architecture"] != sys.argv[3]:
     raise SystemExit("artifact lock architecture does not match the host")
 
 components = data["components"]
-required_manager = {"python", "uv"}
-required_legacy = required_manager | {"coding_tools_mcp", "tunnel_client"}
-if set(components) not in (required_manager, required_legacy):
-    raise SystemExit("components must contain only manager dependencies (or a historical complete bundle)")
+if set(components) != {"python", "uv", "coding_tools_mcp", "tunnel_client"}:
+    raise SystemExit("complete distribution component lock required")
 component_fields = {
     "version", "source_kind", "source_identity", "acquisition_location", "sha256",
     "platform", "architecture", "dependency_lock_identity", "dependencies",

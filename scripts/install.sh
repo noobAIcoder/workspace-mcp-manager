@@ -201,6 +201,7 @@ validate_candidate_source() {
     scripts/upgrade.sh \
     scripts/bootstrap-python.sh \
     scripts/lock_validate.py \
+    tests/verify_mcp.py \
     bootstrap.sh \
     src/workspace_mcp_manager/maintenance.py \
     src/workspace_mcp_manager/upgrade_state.py; do
@@ -800,10 +801,86 @@ provision_manager() {
   write_setup_wrapper "$stage" "$final"
 }
 
+provision_coding_tools() {
+  local stage=$1 artifact_dir=$2 final=$3
+  local python="$stage/runtimes/python/bin/python3" uv="$stage/tools/uv/uv"
+  local wheel_dir="$artifact_dir/coding-tools-wheels" artifact url sha expected output
+  local dep_url dep_sha
+  mkdir -p -- "$wheel_dir" "$stage/runtimes/coding-tools-mcp/site-packages" "$stage/runtimes/coding-tools-mcp/bin"
+  url=$(lock_get coding_tools_mcp acquisition_location)
+  sha=$(lock_get coding_tools_mcp sha256)
+  expected=$(lock_get coding_tools_mcp expected_observable_identity)
+  acquire_artifact "$url" "$sha" "$wheel_dir" >/dev/null
+  while IFS=$'\t' read -r dep_url dep_sha; do
+    acquire_artifact "$dep_url" "$dep_sha" "$wheel_dir" >/dev/null
+  done < <("$BOOTSTRAP_PYTHON" -IBS - "$INSTALL_LOCK" <<'PYDEPS'
+import json, sys
+for dep in json.load(open(sys.argv[1]))["components"]["coding_tools_mcp"]["dependencies"]:
+    print(dep["acquisition_location"], dep["sha256"], sep="\t")
+PYDEPS
+)
+  cp -- "$REPO/requirements-coding-tools.lock" "$stage/runtimes/coding-tools-mcp/requirements.lock"
+  UV_CACHE_DIR="$artifact_dir/uv-cache" "$uv" pip install \
+    --python "$python" --target "$stage/runtimes/coding-tools-mcp/site-packages" \
+    --no-config --no-cache --no-index --no-deps --link-mode copy --find-links "$wheel_dir" --require-hashes \
+    --only-binary=:all: -r "$stage/runtimes/coding-tools-mcp/requirements.lock" \
+    >/dev/null || die "cannot provision coding-tools-mcp from locked local wheels"
+  "$python" -IBS - "$stage" <<'PYPATCH' || die "coding-tools-mcp patch verification failed"
+import os, pathlib, subprocess, sys
+stage = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(stage / "manager/src"))
+from workspace_mcp_manager.managed_mcp import _patch
+
+def run(argv, **kwargs):
+    subprocess.run(argv, check=True, env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": str(stage)}, **kwargs)
+
+_patch(stage / "runtimes/coding-tools-mcp/site-packages", run)
+PYPATCH
+  output=$(CODING_SITE="$stage/runtimes/coding-tools-mcp/site-packages" "$python" -IBS -c \
+    'import importlib.metadata,os,sys; sys.path.insert(0,os.environ["CODING_SITE"]); print(importlib.metadata.version("coding-tools-mcp"))' 2>&1) \
+    || die "coding-tools-mcp package identity validation failed"
+  [[ "$output" == "$expected" ]] || die "coding-tools-mcp identity mismatch: $output"
+  cat <<EOF | atomic_file_from_stdin "$stage/runtimes/coding-tools-mcp/bin/coding-tools-mcp" 0755
+#!/usr/bin/env bash
+set -euo pipefail
+PYTHON=$(printf '%q' "$final/runtimes/python/bin/python3")
+SITE=$(printf '%q' "$final/runtimes/coding-tools-mcp/site-packages")
+export WORKSPACE_MCP_CODING_TOOLS_SITE="\$SITE"
+exec "\$PYTHON" -B -I -S -c 'import os,sys; sys.path.insert(0,os.environ["WORKSPACE_MCP_CODING_TOOLS_SITE"]); from coding_tools_mcp.server import main; raise SystemExit(main())' "\$@"
+EOF
+}
+
+provision_tunnel_client() {
+  local stage=$1 artifact_dir=$2 artifact url sha expected output
+  local python="$stage/runtimes/python/bin/python3"
+  url=$(lock_get tunnel_client acquisition_location)
+  sha=$(lock_get tunnel_client sha256)
+  expected=$(lock_get tunnel_client expected_observable_identity)
+  artifact=$(acquire_artifact "$url" "$sha" "$artifact_dir")
+  "$python" -IBS - "$artifact" "$stage/runtimes/tunnel-client" "$(lock_get tunnel_client architecture)" <<'PYZIP' || die "unexpected tunnel-client archive"
+import stat, sys, zipfile
+archive, target, architecture = sys.argv[1:]
+arch = {"aarch64": "arm64", "x86_64": "amd64"}[architecture]
+base = "tunnel-client-v0.0.15-linux-" + arch
+expected = ["LICENSE", "NOTICE", "cloudflared", "cloudflared-manifest.json",
+            "tunnel-client", base + "-licenses.txt", base + ".spdx.json"]
+with zipfile.ZipFile(archive) as z:
+    if sorted(z.namelist()) != sorted(expected) or any(
+            stat.S_IFMT(i.external_attr >> 16) not in (0, stat.S_IFREG) for i in z.infolist()):
+        raise SystemExit(1)
+    z.extractall(target)
+PYZIP
+  chmod 0755 "$stage/runtimes/tunnel-client/tunnel-client" "$stage/runtimes/tunnel-client/cloudflared"
+  output=$("$stage/runtimes/tunnel-client/tunnel-client" --version 2>&1) || die "tunnel-client validation failed"
+  [[ "$output" == "$expected" ]] || die "tunnel-client identity mismatch: $output"
+}
+
 stage_distribution_frontends() {
   local stage=$1
   mkdir -p -- "$stage/distribution"
   if [[ -f "$REPO/scripts/source_snapshot.py" ]]; then cp -- "$REPO/scripts/source_snapshot.py" "$stage/distribution/"; fi
+  cp -- "$REPO/tests/verify_mcp.py" "$stage/distribution/verify_mcp.py"
   cp -- "$REPO/scripts/install.sh" "$stage/distribution/install.sh"
   cp -- "$REPO/scripts/upgrade.sh" "$stage/distribution/upgrade.sh"
   cp -- "$REPO/scripts/bootstrap-python.sh" "$REPO/scripts/lock_validate.py" "$stage/distribution/"
@@ -821,7 +898,7 @@ write_install_json() {
   local lock_sha tui_sha
   lock_sha=$(sha256sum -- "${INSTALL_LOCK:-$REPO/install-versions.lock}" | awk '{print $1}')
   tui_sha=$(sha256sum -- "$REPO/requirements-tui.lock" | awk '{print $1}')
-  "$stage/runtimes/python/bin/python3" - \
+  "$stage/runtimes/python/bin/python3" -IBS - \
     "$stage" "$source_digest" "$product" "$REPOSITORY" "$RELEASE_REF" "$RELEASE_COMMIT" "$DIST_ID" \
     "${INSTALL_LOCK:-$REPO/install-versions.lock}" "$lock_sha" "$tui_sha" <<'PY'
 import hashlib
@@ -836,6 +913,9 @@ source_digest, product, repository, release_ref, release_commit, distribution_id
 lock_path=pathlib.Path(sys.argv[8])
 lock_sha,tui_sha=sys.argv[9:11]
 lock=json.loads(lock_path.read_text(encoding="utf-8"))
+sys.path.insert(0,str(stage/"manager/src"))
+from workspace_mcp_manager.managed_mcp import patch_revision
+lock["components"]["coding_tools_mcp"]["patch_revision"]=patch_revision()
 manifest=[]
 for base, dirs, files in os.walk(stage, topdown=True, followlinks=False):
     base_path=pathlib.Path(base)
@@ -855,8 +935,7 @@ for base, dirs, files in os.walk(stage, topdown=True, followlinks=False):
             raise SystemExit(f"unsupported immutable content type: {rel}")
 manifest.sort(key=lambda item:item["path"])
 payload={
-    "schema_version":4,
-    "distribution_profile":"manager-only",
+    "schema_version":3,
     "product_version":product,
     "repository":repository,
     "release_ref":release_ref,
@@ -866,8 +945,9 @@ payload={
     "locked_inputs":{
         "install_versions_sha256":lock_sha,
         "requirements_tui_sha256":tui_sha,
+        "requirements_coding_tools_sha256":hashlib.sha256((stage/"manager/requirements-coding-tools.lock").read_bytes()).hexdigest(),
     },
-    "components":{name:lock["components"][name] for name in ("python", "uv")},
+    "components":lock["components"],
     "manifest_scope":"all-immutable-files-except-install.json; install.json-sha256-is-anchored-by-receipt",
     "content_manifest":manifest,
 }
@@ -887,6 +967,9 @@ validate_release_runtime() {
   expected=$(lock_get uv expected_observable_identity)
   output=$("$release/tools/uv/uv" --version 2>&1) || die "candidate uv cannot execute"
   [[ "$output" == "$expected" ]] || die "candidate uv identity changed after finalization"
+  "$release/runtimes/coding-tools-mcp/bin/coding-tools-mcp" --help >/dev/null || die "bundled MCP validation failed"
+  output=$("$release/runtimes/tunnel-client/tunnel-client" --version 2>&1) || die "bundled tunnel validation failed"
+  [[ "$output" == "$(lock_get tunnel_client expected_observable_identity)" ]] || die "tunnel-client identity changed"
   "$release/bin/workspace-mcp-manager" --help >/dev/null || die "candidate manager wrapper validation failed"
   "$release/bin/workspace-mcp-manager-tui" --help >/dev/null || die "candidate TUI wrapper validation failed"
   set +e
@@ -1230,6 +1313,8 @@ construct_candidate() {
   maybe_failpoint during_candidate_construction
   provision_uv "$STAGE_PATH" "$artifact_dir"
   provision_manager "$STAGE_PATH" "$FINAL_RELEASE"
+  provision_coding_tools "$STAGE_PATH" "$artifact_dir" "$FINAL_RELEASE"
+  provision_tunnel_client "$STAGE_PATH" "$artifact_dir"
   stage_distribution_frontends "$STAGE_PATH"
   rm -rf -- "$artifact_dir"
   source_digest=$(manager_source_digest)

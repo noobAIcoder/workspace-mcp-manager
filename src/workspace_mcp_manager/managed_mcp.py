@@ -1,4 +1,4 @@
-"""Provision the independently managed, shared Coding Tools MCP environment."""
+"""Patch the bundled MCP and support legacy independent environments."""
 from __future__ import annotations
 
 import base64
@@ -21,7 +21,7 @@ LOCK = PACKAGE.parents[1] / "requirements-coding-tools.lock"
 PATCHES = tuple(PACKAGE / "patches" / (name + ".patch") for name in ("landlock", "retention", "diagnostics"))
 # Exact outputs from the hash-locked upstream wheel. Never accept fuzzy ports.
 OUTPUTS = {
-    "coding_tools_mcp/server.py": "41a2c6e8a06cc29dcd7db3103ff717fd2d1cbfbdff666de0e85107aa76bb76c0",
+    "coding_tools_mcp/server.py": "2d670a8e788fcaa2a6a4f2f603633722ed5cc5130ab7cb2ada394b86d3e566ab",
     "coding_tools_mcp/tool_results.py": "74401040ca0a2a2b747ee9ec85c1a7774abde9478cdd65dc3a74dbd8106d5dfc",
 }
 EXE = "bin/coding-tools-mcp"
@@ -178,6 +178,14 @@ def install(paths, *, uv=None, wheelhouse=None):
     try:
         if paths.registry_dir != paths.account_home / ".config/workspace-mcp-manager/instances":
             raise ValueError("managed MCP requires the account registry")
+        release = executing_distribution_root()
+        if release and read_json(release / "install.json")["schema_version"] == 3:
+            from .maintenance import validate_release
+            component = validate_release(release)["components"]["coding_tools_mcp"]
+            if component.get("patch_revision") != patch_revision():
+                raise ValueError("bundled MCP patch revision mismatch")
+            return {"ok": True, "changed": False, "binary": str(release / "runtimes/coding-tools-mcp" / EXE),
+                    "version": component["version"], "patch_revision": component["patch_revision"]}
         maintenance = Maintenance(paths.account_home, paths.manager_executable.parent.parent)
         directory = root(paths.account_home)
         if directory.resolve() != directory:
@@ -205,7 +213,6 @@ def install(paths, *, uv=None, wheelhouse=None):
                     if len(_builds(directory)) >= 2:
                         raise ValueError("finish the previous MCP migration before installing another build")
                 if uv is None:
-                    release = executing_distribution_root()
                     uv = release / "tools/uv/uv" if release else "uv"
                 dest.mkdir(mode=0o700)
                 try:

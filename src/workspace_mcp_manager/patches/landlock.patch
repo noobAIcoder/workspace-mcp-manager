@@ -75,3 +75,11 @@
          path_attr = LandlockPathBeneathAttr(allowed_access & landlock_path_allowed_access(path), fd)
          rc = libc_syscall(SYS_LANDLOCK_ADD_RULE, ruleset_fd, LANDLOCK_RULE_PATH_BENEATH, ctypes.byref(path_attr), 0)
          if rc < 0 and required:
+@@ -5364,6 +5392,6 @@
+ def landlock_exec_argv(ruleset_fd: int, cmd: str) -> list[str]:
+     helper = Path(__file__).with_name("landlock_exec.py")
+-    return [sys.executable, str(helper), str(ruleset_fd), cmd]
++    return [sys.executable, "-IBS", str(helper), str(ruleset_fd), cmd]
+
+
+ def is_default_system_path_root(resolved: Path) -> bool:

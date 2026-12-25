@@ -95,8 +95,9 @@ grep -Fq '7. Installation details' "$TMP_ROOT/setup-menu.txt" || fail "setup men
 [ "$($RELEASE/runtimes/python/bin/python3 --version)" = "Python 3.12.13" ] || fail "distribution Python mismatch"
 UV_IDENTITY=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["components"]["uv"]["expected_observable_identity"])' "$RELEASE/distribution/install-versions.lock")
 [ "$($RELEASE/tools/uv/uv --version)" = "$UV_IDENTITY" ] || fail "distribution uv mismatch"
-[ ! -e "$RELEASE/runtimes/tunnel-client" ] || fail "unexpected bundled tunnel"
-[ ! -e "$RELEASE/runtimes/coding-tools-mcp" ] || fail "unexpected bundled MCP"
+"$RELEASE/runtimes/tunnel-client/tunnel-client" --version
+"$RELEASE/runtimes/coding-tools-mcp/bin/coding-tools-mcp" --help >/dev/null
+"$RELEASE/runtimes/python/bin/python3" -IBS "$RELEASE/distribution/verify_mcp.py"
 # Keep the test entirely inside the disposable account. The public host worker
 # would instead use the logged-in account, whose services must remain untouched.
 "$RELEASE/runtimes/python/bin/python3" -IB - "$RELEASE" "$ISO_HOME" <<'PYMCP'
@@ -113,7 +114,9 @@ paths = ManagerPaths(home, config, config / "instances", home / ".local/state/wo
                      home / ".config/systemd/user", config / "tunnel-profiles",
                      home / ".local/bin/workspace-mcp-manager")
 first = install(paths)
-assert first["changed"] and Path(first["binary"]).is_relative_to(home)
+assert not first["changed"] and Path(first["binary"]).is_relative_to(release)
+assert runtime_defaults(paths).tunnel_client == release / "runtimes/tunnel-client/tunnel-client"
+assert not (home / ".local/share/workspace-mcp-manager/mcp").exists()
 assert runtime_defaults(paths).coding_tools_mcp == Path(first["binary"])
 assert not install(paths)["changed"]
 assert not list(paths.registry_dir.glob("*.json"))

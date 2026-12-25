@@ -6,6 +6,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+if Path(__file__).parent.name == "distribution":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtimes/coding-tools-mcp/site-packages"))
+
 from coding_tools_mcp import server
 from coding_tools_mcp.tool_results import render_tool_text
 

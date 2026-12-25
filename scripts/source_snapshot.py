@@ -13,7 +13,7 @@ env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_OPTIONAL_
 def git(root, *args, data=None):
     return subprocess.check_output(['git', '-C', str(root), *args], input=data, env=env)
 base = git(source, 'rev-parse', 'HEAD').decode().strip()
-fixed = ['bootstrap.sh', 'pyproject.toml', 'requirements-tui.lock', 'requirements-coding-tools.lock',
+fixed = ['tests/verify_mcp.py', 'bootstrap.sh', 'pyproject.toml', 'requirements-tui.lock', 'requirements-coding-tools.lock',
          'install-versions.lock', 'install-versions.aarch64.lock']
 fixed += ['scripts/' + name for name in ('install.sh', 'upgrade.sh', 'bootstrap-python.sh', 'lock_validate.py', 'source_snapshot.py')]
 def capture():
