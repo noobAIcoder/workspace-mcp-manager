@@ -427,6 +427,17 @@ installer. `--configure` launches the committed installed TUI after the
 distribution transaction; TUI cancellation/failure does not roll back the
 committed release.
 
+If an older upgrader reports `foreign setup entry point` after switching
+`current`, leave the setup link, receipt, journal and releases in place.
+From a verified checkout containing the fix, run
+`bash scripts/install.sh --recover-only` as the installing account.
+The normal bootstrap from that checkout also runs recovery first.
+When the previous setup link and receipt match the committed upgrade
+journal, recovery can move unlisted Python standard library caches into a
+private `bytecode-*` folder under `~/.local/state/workspace-mcp-manager`.
+It checks the recorded files and cache headers first and then verifies
+the original manifest again. Other changes still block recovery.
+
 A recognized historical P15 installation can be migrated transactionally.
 Foreign, malformed, partial, or mixed ownership fails closed. Distribution
 installation/upgrade does not rewrite declarations, generated systemd units,

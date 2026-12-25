@@ -372,10 +372,10 @@ PY
 }
 
 release_validate() {
-  local release=$1 expected_commit=${2-}
+  local release=$1 expected_commit=${2-} cache_recovery_state=${3-}
   [[ -d "$release" && ! -L "$release" ]] || return 1
   [[ -f "$release/install.json" && ! -L "$release/install.json" ]] || return 1
-  "$BOOTSTRAP_PYTHON" - "$release" "$expected_commit" <<'PY' >/dev/null 2>&1
+  "$BOOTSTRAP_PYTHON" -IBS - "$release" "$expected_commit" "$cache_recovery_state" <<'PY' >/dev/null 2>&1
 import hashlib
 import json
 import os
@@ -453,7 +453,33 @@ for base, dirs, files in os.walk(root, topdown=True, followlinks=False):
         else:
             raise SystemExit(1)
 if actual != expected:
-    raise SystemExit(1)
+    # Only committed upgrade recovery can supply the state directory.
+    # Check every recorded file and every extra before moving anything.
+    if not sys.argv[3] or any(actual.get(k) != v for k, v in expected.items()):
+        raise SystemExit(1)
+    import importlib.util, struct, tempfile
+    stdlib = root / "runtimes/python/lib" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+    extras = actual.keys() - expected.keys()
+    for name in extras:
+        path = root / name
+        if (actual[name]["type"] != "file" or not path.is_relative_to(stdlib)
+                or path.parent.name != "__pycache__" or path.lstat().st_nlink != 1
+                or path.lstat().st_uid != os.geteuid()):
+            raise SystemExit(1)
+        source = pathlib.Path(importlib.util.source_from_cache(str(path)))
+        if (expected.get(source.relative_to(root).as_posix(), {}).get("type") != "file"
+                or importlib.util.cache_from_source(str(source)) != str(path)):
+            raise SystemExit(1)
+        info = source.stat()
+        header = importlib.util.MAGIC_NUMBER + struct.pack("<III", 0, int(info.st_mtime) & 0xffffffff, info.st_size)
+        with path.open("rb") as stream:
+            if stream.read(16) != header or not stream.read(1):
+                raise SystemExit(1)
+    backup = pathlib.Path(tempfile.mkdtemp(prefix="bytecode-", dir=sys.argv[3]))
+    for name in extras:
+        destination = backup / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        (root / name).rename(destination)
 PY
 }
 
@@ -1083,6 +1109,19 @@ recover_transaction() {
 
   if [[ "$actual" == "$candidate_target" ]]; then
     release_validate "$candidate_release" "$candidate_commit" || die "committed candidate is invalid during recovery"
+    # Older upgraders could cache standard library imports in the previous
+    # release after preflight. Its receipt still anchors the setup launcher.
+    local setup="$PREFIX/bin/workspace-mcp-manager-setup" prior="$TOOLKIT_ROOT/$previous_current"
+    if [[ "$previous_class" == standalone_distribution && "$previous_current" =~ ^releases/dist-[0-9a-f]{40}$ &&
+          "$previous_current" != "$actual" && -L "$setup" &&
+          "$(readlink -- "$setup")" == "../lib/workspace-mcp-manager/$previous_current/bin/workspace-mcp-manager-setup" &&
+          "$(journal_get previous.receipt_identity)" == "${previous_current#releases/}" &&
+          "$(journal_get phase)" == current_committed ]] &&
+       receipt_consistent_with_release "$prior" && ! release_validate "$prior"; then
+      BOOTSTRAP_PYTHON="$candidate_release/runtimes/python/bin/python3" release_validate "$prior" "" "$STATE_ROOT" \
+        || die "previous setup release failed integrity verification: $prior"
+      printf 'Preserved unlisted Python caches under %s/bytecode-*\n' "$STATE_ROOT" >&2
+    fi
     ensure_stable_entrypoints_postcommit
     if ! receipt_consistent_with_release "$candidate_release"; then
       repair_receipt_for_release "$candidate_release"
