@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ BOOTSTRAP = ROOT / "bootstrap.sh"
 
 A_COMMIT = "a" * 40
 B_COMMIT = "b" * 40
+STDLIB = f"lib/python{sys.version_info.major}.{sys.version_info.minor}"
 TUNNEL_IDENTITY = (
     "0.0.15+a390c168ff1b2d14e73a95991c186c6aba3ff5a0 "
     "(git sha: a390c168ff1b2d14e73a95991c186c6aba3ff5a0)"
@@ -49,14 +51,14 @@ def make_python_archive(path: Path) -> str:
     script = (
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
-        'export PYTHONPATH="${0%/*}/../lib${PYTHONPATH:+:$PYTHONPATH}"\n'
+        f'export PYTHONPATH="${{0%/*}}/../{STDLIB}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
         f"exec {shlex_quote(sys.executable)} \"$@\"\n"
     ).encode()
     with tarfile.open(path, "w:gz") as archive:
         add_tar_file(archive, "python/bin/python3", script, 0o755)
         # A real release contains its own standard library. Archive validation
         # first imports this module during the next installed upgrade.
-        add_tar_file(archive, "python/lib/tarfile.py", Path(tarfile.__file__).read_bytes())
+        add_tar_file(archive, f"python/{STDLIB}/tarfile.py", Path(tarfile.__file__).read_bytes())
     return identity
 
 
@@ -719,6 +721,59 @@ class DistributionTransactionTests(unittest.TestCase):
             self.assertEqual(fixture.current_target(), f"releases/dist-{B_COMMIT}")
             receipt = fixture.home / ".local/state/workspace-mcp-manager/distribution.json"
             self.assertEqual(json.loads(receipt.read_text(encoding="utf-8"))["distribution_id"], f"dist-{B_COMMIT}")
+
+    def test_recover_old_setup_only_for_verified_unlisted_bytecode(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = DistributionFixture(Path(directory))
+            self.assertEqual(fixture.run().returncode, 0)
+            declaration, before = fixture.write_release_a_declaration()
+            old = fixture.current.resolve()
+            setup = fixture.prefix / "bin/workspace-mcp-manager-setup"
+            anchor = os.readlink(setup)
+            state = fixture.prefix / "state/workspace-mcp-manager"
+            receipt = state / "distribution.json"
+            original_receipt = receipt.read_bytes()
+            stopped = fixture.run("--upgrade", "--qualification-failpoint", "after_current_commit", commit=B_COMMIT)
+            self.assertLess(stopped.returncode, 0)
+            module = old / "runtimes/python" / STDLIB / "tarfile.py"
+            cache = Path(py_compile.compile(str(module), doraise=True,
+                         invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP))
+            cached = cache.read_bytes()
+
+            def blocked():
+                self.assertNotEqual(fixture.recover().returncode, 0)
+                self.assertTrue(cache.is_file())
+                self.assertTrue((state / "distribution-transaction.json").is_file())
+
+            setup.unlink()
+            setup.symlink_to("/bin/true")
+            blocked()
+            self.assertEqual(os.readlink(setup), "/bin/true")
+            setup.unlink()
+            setup.symlink_to(anchor)
+            receipt.write_text("{}")
+            blocked()
+            receipt.write_bytes(original_receipt)
+            original = module.stat()
+            module.chmod(original.st_mode ^ 0o100)
+            blocked()
+            module.chmod(original.st_mode)
+            other = old / "unexpected"
+            other.touch()
+            blocked()
+            other.unlink()
+            cache.write_bytes(b"unrelated data")
+            blocked()
+            cache.write_bytes(cached)
+            recovered = fixture.recover()
+            self.assertEqual(recovered.returncode, 0, recovered.stderr)
+            self.assertFalse(cache.exists())
+            self.assertEqual([p.read_bytes() for p in state.rglob(cache.name)], [cached])
+            self.assertEqual(declaration.read_bytes(), before)
+            self.assertEqual(setup.resolve(), fixture.current.resolve() / "bin" / setup.name)
+            self.assertFalse((state / "distribution-transaction.json").exists())
+            self.assertEqual(json.loads(receipt.read_text())["distribution_id"], f"dist-{B_COMMIT}")
+            self.assertEqual(fixture.recover().returncode, 0)
 
     def test_all_hard_interruption_boundaries_converge_deterministically(self) -> None:
         cases = (

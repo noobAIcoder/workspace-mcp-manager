@@ -85,3 +85,18 @@ inside the old release. Upgrade with an ordinary shell environment. Check
 the unchanged old release, setup link, active release and receipt. Exercise
 real acquisition in a disposable account. Preserve rejection of modified
 content and foreign launchers. Keep the WSL result separate from fixtures.
+
+The uncached archive module reproduced the exact launcher error before
+`9b7f3e1` and passed afterwards. With normal shell defaults on ARM,
+`fd5064b` to `0fa81c8` also reproduced this error after the current switch.
+The prior release gained six unlisted gzip, tarfile and tomllib caches.
+Both releases retained all recorded bytes. The old receipt and setup link
+remained in place with the journal at `current_committed`.
+
+Exercise forward recovery from that state under the existing lock. Require
+the previous receipt and launcher to agree with the journal, the candidate
+to validate and all manifest entries to match. Only move extra, matching
+standard library bytecode to private state. Test that a foreign launcher,
+incorrect receipt, changed source, unrelated file or invalid cache still
+blocks recovery. Verify the restored previous release, new setup and
+receipt, journal resolution and unchanged declaration.
