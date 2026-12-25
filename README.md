@@ -152,18 +152,24 @@ validation.
 
 ## Standalone installation and upgrade
 
-Interactive `bash bootstrap.sh` in a checkout installs its working-tree snapshot. Downloaded bootstrap uses the production release. You may also use
-`bash scripts/setup-local.sh` to install a local working-tree snapshot.
-`scripts/install.sh` is the transaction backend and requires acquisition
-provenance supplied by these entry points. Local checkout installation does not fetch manager source; the pinned Python,
-uv, and Textual dependencies may still require downloads. External MCP and
-tunnel runtimes are never provisioned by the new manager-only installer.
+Run `bash scripts/setup-local.sh` to install a working-tree snapshot.
+An interactive `bash bootstrap.sh` in a checkout uses the same inputs.
+The sole transaction backend is `scripts/install.sh`. It stages Manager,
+Textual, Python, uv, patched Coding Tools MCP 0.5.0 and Tunnel Client 0.0.15
+with its cloudflared companion. Both supported architectures have pinned
+artifact hashes. The installer applies the three repository patches to the
+official PyPI wheel and checks the resulting files. Installation does not
+change services or start a second independent environment.
 
+Production bootstrap requires a promoted `release` branch. To install a
+reviewed development commit on an existing installation, use its full SHA.
 
-The production distribution channel is fixed to the canonical repository and
-`release` branch. The qualified public installation form downloads the bootstrap
-script completely before executing it. In a terminal, it opens a numbered
-setup menu:
+```sh
+workspace-mcp-manager-upgrade --qualification --ref "$sha"
+```
+
+Once the production branch exists, the public installation command downloads
+the bootstrap completely before execution. In a terminal it opens setup.
 
 ```sh
 tmp="$(mktemp)"
@@ -181,36 +187,11 @@ After installation, open the same menu with:
 workspace-mcp-manager-setup
 ```
 
-Setup inspects local status without contacting the release server. Its top menu
-is:
-
-1. **Uninstall manager** — use the existing reviewed manager uninstall.
-2. **Uninstall MCP** — remove unused historical bootstrap-bundled MCP releases.
-3. **Uninstall tunnel** — remove unused historical bootstrap-bundled tunnel releases.
-4. **Install/update manager** — review and install manager-only distributions.
-5. **Open instance manager** — launch the Textual TUI.
-6. **Maintenance** — recovery, rollback, and manager uninstall.
-7. **Installation details**.
-8. **Import legacy toolkit instances** — shown only when applicable.
-
-The two component-uninstall actions are single-action operations; they do
-not remove independently installed binaries under `~/.local/opt`.
-When the active manager still contains bundled runtimes, the selected
-uninstall action automatically installs the manager-only distribution using
-the same acquisition source. It then removes unused historical distributions
-that contain the selected component. These older releases contained both
-MCP and Tunnel Client, so removal also deletes the other bundled component
-and forfeits rollback to those releases. The active manager/TUI, manually
-installed executables, and historical releases referenced by existing
-instances or services are preserved. There is no separate manager-upgrade
-step or second uninstall confirmation.
-
-The setup menu installs Manager alone. Use **Manage Components** in the
-instance TUI to install Coding Tools MCP independently. The tunnel stays
-external. Existing manual installations remain supported.
-
-The installer does not automatically launch the TUI. Use
-`workspace-mcp-manager-tui` from any working directory after installation.
+Setup inspects local status offline. The typical upgrade order is
+**4. Review manager update**, **2. Migrate instance runtimes**, then
+**3. Remove obsolete distributions**. Installation is separate from
+service restarts and removal. Use **Maintenance** for recovery or rollback.
+Open the instance manager from the menu or run `workspace-mcp-manager-tui`.
 
 ### Tunnel API key onboarding
 
@@ -242,57 +223,30 @@ Use **0** or blank input to go back or cancel; at the main menu, either exits.
 EOF also exits safely. Unavailable actions explain the prerequisite. Recovery
 takes priority when work was interrupted. After a successful installation or
 upgrade, setup offers to open the instance manager, return to setup, or exit.
-Manager-only updates and restoring a previous manager version preserve existing instance
-declarations, runtime paths, and services. Restoring a version keeps a
-maintenance-capable release available through the setup command.
+Activation changes the default executables for new instances. Existing
+declarations and live services keep their previous paths until migration.
 
-Existing instance declarations, runtime paths, credentials, ports, and
-service states are preserved during manager-only updates. A pending historical
-instance upgrade, if present, remains recoverable via the Maintenance menu.
+### Verify the active distribution
 
-### Install or update Coding Tools MCP
-
-Run **Manage Components → Install/update MCP** or the following installed
-command as the regular WSL or native Linux account with user systemd active.
+Run the following as the regular WSL user. The first two commands inspect
+the bundled components and report other detected installations.
 
 ```sh
 workspace-mcp-manager host tools mcp --pretty
 workspace-mcp-manager host components --pretty
+release=$(readlink -f "$HOME/.local/lib/workspace-mcp-manager/current")
+TMPDIR=/tmp "$release/runtimes/python/bin/python3" -IBS "$release/distribution/verify_mcp.py" --postgres
 ```
 
-This downloads the exact hashed wheels from PyPI and uses Manager's uv,
-Git and the host's `/usr/bin/python3`. A private installation under
-`~/.local/share/workspace-mcp-manager/mcp/` survives Manager upgrades.
-New instances receive its concrete executable path. The existing instances
-and their services stay unchanged. Repeating an identical build works offline.
-The inventory distinguishes the qualified build from upstream updates.
-
-The three patches preserve one hour of bounded in-memory command retention,
-toolchain and enforcement diagnostics, and trusted Landlock read access to
-local accounts and the exact dpkg metadata documented in
-[the distribution specification](specs/standalone-distribution.md).
-No additional access roots are needed. For the next upstream release, review
-each patch against the exact wheel, drop upstream equivalents and update the
-dependency lock, output hashes, supported versions and tests together.
-
-### Verify a candidate on WSL
-
-From this source revision, after the installation above, run the following
-as the regular account with PostgreSQL 17 server and client already installed.
-
-```sh
-binary=$(workspace-mcp-manager host tools mcp | python3 -c 'import json,sys; print(json.load(sys.stdin)["binary"])')
-"${binary%/*}/python" -IB tests/verify_mcp.py --postgres
-```
-
-The test uses a disposable trusted MCP runtime. It requires active Landlock,
-checks unrelated read and write denials, and runs a private PostgreSQL server
-with TCP disabled. It uses only its own data directory, socket and process.
-This test covers the candidate. Check the actual instance again after migration.
+The last command tests the installed patched MCP through a disposable
+trusted workspace. It needs Landlock and PostgreSQL 17 server and client
+packages. It checks account and package lookup, restricted reads and writes,
+a private temporary directory, a socket-only query and shutdown. It uses its
+own data directory. Omit `--postgres` for the portable checks.
 
 ### Switch existing instances during an idle window
 
-Choose **Manage Instances → Update MCP**. Select one or several instances
+Choose **Manage Instances → Update runtimes**. Select one or several instances
 with Space, or choose **All**. Review the target and restart list. Each
 running instance loses its current MCP session and any active commands
 during its MCP and tunnel restart. Stopped instances stay stopped. Absent
@@ -304,7 +258,7 @@ The equivalent CLI preview uses one `--instance ID` per selection, or
 
 ```sh
 review=$(mktemp)
-workspace-mcp-manager instance upgrade preview --mcp --instance example --pretty > "$review"
+workspace-mcp-manager instance upgrade preview --instance example --pretty > "$review"
 cat "$review"
 ```
 
@@ -318,10 +272,34 @@ rm -f -- "$review"
 
 On failure the batch stops. Manager restores the affected instance and keeps
 successful switches. Use `workspace-mcp-manager instance upgrade recover` for
-an interrupted transaction or failed restoration. An old managed environment
-is retained while referenced or when inspection fails. Repeat the install
-command to retry cleanup. Finish the previous rollout before starting a third
-build. Manual installations and legacy bundled releases remain untouched.
+an interrupted transaction or failed restoration. Reissue the preview to
+continue with outstanding changes.
+
+### Remove obsolete distributions
+
+After checking the migrated instances, use setup option 3 or review the
+following output as the same account that installed Manager.
+
+```sh
+release=$(readlink -f "$HOME/.local/lib/workspace-mcp-manager/current")
+review=$(mktemp)
+bash "$release/distribution/install.sh" --maintenance-preview prune > "$review" && cat "$review"
+```
+
+Confirm only the reviewed removal. It discards rollback to the listed
+releases. The installer rechecks the review under the distribution and
+instance locks. It requires all declarations on the active bundle, checks
+service readiness and blocks pending operations, changed files and remaining
+references. It removes verified obsolete releases and superseded MCP
+environments installed by Manager. It preserves manual installations, older
+unverifiable toolkit archives, settings, profiles, credentials and workspaces.
+
+```sh
+bash "$release/distribution/install.sh" --maintenance-apply --confirmation PRUNE < "$review"
+rm -f -- "$review"
+```
+
+### Uninstall and recovery
 
 Uninstall requires typing `UNINSTALL`. It first removes instance deployments
 through the normal lifecycle reconciler. If any removal fails, the manager
@@ -367,6 +345,8 @@ commit:
 │   ├── bin/
 │   ├── manager/
 │   ├── runtimes/python/
+│   ├── runtimes/coding-tools-mcp/
+│   ├── runtimes/tunnel-client/
 │   ├── tools/uv/
 │   ├── distribution/
 │   └── install.json
@@ -382,11 +362,9 @@ workspace-mcp-reboot
 workspace-mcp-manager-upgrade
 ```
 
-Each stable command resolves through `current`. Only the manager's Python,
-uv, and hash-locked Textual environment are installed inside a new immutable
-release. Coding Tools MCP and Tunnel Client remain operator-managed external
-installations. Historical releases retain their original bundled runtimes to
-preserve instance references and rollback capability.
+Each stable command resolves through `current`. Instance declarations pin
+both runtime executables to a concrete release so activation can precede
+a serial migration.
 
 `scripts/install.sh` is the sole distribution mutation authority. It stages and
 verifies the complete candidate, validates all existing declarations with the
@@ -442,23 +420,13 @@ A recognized historical P15 installation can be migrated transactionally.
 Foreign, malformed, partial, or mixed ownership fails closed. Distribution
 installation/upgrade does not rewrite declarations, generated systemd units,
 tunnel profiles, GitHub metadata, credentials, or service state. Existing instance declarations keep their executable paths, including historical
-bundled paths. New or explicitly reconfigured candidates use externally installed
-Coding Tools MCP and Tunnel Client binaries. Streamable HTTP remains the
-per-instance transport.
+bundled paths. The new default for both runtimes is the active distribution.
+Streamable HTTP remains the per-instance transport.
 
-No automatic release deletion occurs during manager installation or upgrades.
-The reviewed **Uninstall MCP** and **Uninstall tunnel** menu actions can retire
-unreferenced historical distributions containing bundled runtimes once the
-active manager is a manager-only release. Removal discards rollback to the
-deleted releases. Manual external installations are never removed by these
-actions.
-
-New manager-only release manifests use schema version 4 and declare only
-their internal Python and uv dependencies. Historical schema version 3
-bundled releases remain valid for inspection and rollback. Textual remains
-hash-locked to the manager release. The **Manage Components** TUI provides
-local discovery, explicit MCP installation and manual instructions.
-Upstream version checking occurs only when requested.
+The complete distribution uses schema 3 with a patch revision on the MCP
+component. Older bundled releases and historical Manager-only schema 4
+releases remain readable. The Components screen reports the bundled defaults
+and any discovered external tools. Upstream checks require an explicit request.
 
 Version/release inspection:
 
