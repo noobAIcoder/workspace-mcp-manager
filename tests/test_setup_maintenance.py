@@ -153,6 +153,19 @@ class MaintenanceTests(unittest.TestCase):
                 self.service.preview('prune')
         self.assertTrue(self.b.is_dir())
 
+    def test_prune_refuses_incomplete_process_inspection(self):
+        self.unified()
+        iterdir = Path.iterdir
+        def deny_proc(path):
+            if path == Path('/proc'):
+                raise PermissionError('unavailable')
+            return iterdir(path)
+        with mock.patch.object(Path, 'iterdir', deny_proc), mock.patch('subprocess.run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, '', '')
+            with self.assertRaises(PermissionError):
+                self.service.preview('prune')
+        self.assertTrue(self.b.is_dir())
+
     def test_prune_handles_legacy_default_and_detects_modified_receipts(self):
         from workspace_mcp_manager import managed_mcp as managed
         self.unified()
@@ -262,7 +275,12 @@ class MaintenanceTests(unittest.TestCase):
                 'binary': str(self.a / 'runtimes/tunnel-client/tunnel-client')
             }
         }))
-        with mock.patch.object(self.service, '_bundled_references', wraps=self.service._bundled_references):
+        # This fixture owns declarations and units only. Do not enumerate the
+        # test runner's real processes when checking a fixture account.
+        iterdir = Path.iterdir
+        def fixture_processes(path):
+            return iter(()) if path == Path('/proc') else iterdir(path)
+        with mock.patch.object(Path, 'iterdir', fixture_processes):
             with mock.patch('subprocess.run') as call:
                 call.return_value.returncode = 0
                 call.return_value.stdout = ''
