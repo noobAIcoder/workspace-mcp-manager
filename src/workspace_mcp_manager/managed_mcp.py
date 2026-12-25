@@ -61,23 +61,26 @@ def managed_binary(home, *, qualified=False):
             raise ValueError("unsafe managed MCP path")
         folder = directory / revision
         data = _receipt(folder)
-        binary = folder / EXE
-        if (binary.resolve() != binary or not binary.is_file() or not os.access(binary, os.X_OK)
-                or data.get("executable_sha256") != hashlib.sha256(binary.read_bytes()).hexdigest()):
-            raise ValueError("missing or changed managed MCP executable")
-        if qualified:
-            if data["version"] != VERSION or revision != patch_revision():
-                raise ValueError("install the qualified MCP build first")
-            _verify_files(folder, data)
-        return binary
+        if qualified and (data["version"] != VERSION or revision != patch_revision()):
+            raise ValueError("install the qualified MCP build first")
+        _verify_files(folder, data)
+        return folder / EXE
     except (MaintenanceError, OSError, TypeError, KeyError, ValueError) as exc:
         raise ManagerError(ErrorCode.RECONCILIATION_CONFLICT, f"Cannot select managed MCP: {exc}") from exc
 
 
 def _verify_files(folder, data):
-    for rel, expected in data["files"].items():
+    binary = folder / EXE
+    if (binary.resolve() != binary or not binary.is_file() or not os.access(binary, os.X_OK)
+            or data.get("executable_sha256") != hashlib.sha256(binary.read_bytes()).hexdigest()):
+        raise ValueError("missing or changed managed MCP executable")
+    files = data.get("files")
+    if not isinstance(files, dict) or not files:
+        raise ValueError("missing managed MCP file hashes")
+    for rel, expected in files.items():
         path = folder / rel
-        if not path.resolve().is_relative_to(folder) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        if (path.resolve() != path or not path.is_relative_to(folder)
+                or hashlib.sha256(path.read_bytes()).hexdigest() != expected):
             raise ValueError(f"installed MCP file changed: {rel}")
 
 
@@ -194,8 +197,7 @@ def install(paths, *, uv=None, wheelhouse=None):
             elif dest.exists() or dest.is_symlink():
                 receipt = _receipt(dest)
                 _verify_files(dest, receipt)
-                if receipt["version"] != VERSION or receipt["executable_sha256"] != hashlib.sha256(
-                        (dest / EXE).read_bytes()).hexdigest():
+                if receipt["version"] != VERSION:
                     raise ValueError("existing build failed validation")
             else:
                 if len(_builds(directory)) >= 2:
@@ -210,7 +212,7 @@ def install(paths, *, uv=None, wheelhouse=None):
                     with tempfile.TemporaryDirectory(dir=directory, prefix=".install-") as scratch:
                         files = _provision(dest, uv, wheelhouse, scratch)
                     atomic_json(dest / RECEIPT, {"owner": "workspace-mcp-manager", "version": VERSION,
-                                "patch_revision": revision, "files": files or {},
+                                "patch_revision": revision, "files": files,
                                 "executable_sha256": hashlib.sha256((dest / EXE).read_bytes()).hexdigest()})
                 except BaseException:
                     shutil.rmtree(dest)

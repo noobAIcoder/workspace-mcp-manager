@@ -225,6 +225,7 @@ class InstanceUpgradeService:
         current_id = None
         mcp = state['schema_version'] == 2
         changing = None
+        pending_review = False
         try:
             # Validate all saved configuration before performing any resumed work.
             backup = Path(state['backup'])
@@ -259,6 +260,7 @@ class InstanceUpgradeService:
                 if row['phase'] == 'restoring':
                     return self._restore(state, row)
                 desired = DesiredInstance.from_dict(row['candidate'])
+                pending_review = row['phase'] == 'pending'
                 with upgrade_authority(self.paths.state_root, current_id):
                     if mcp and row['phase'] in {'updating', 'applying'}:
                         changing = row
@@ -280,6 +282,7 @@ class InstanceUpgradeService:
                         current_fingerprint = self.registry.get(current_id).fingerprint()
                         if current_fingerprint not in {row['original_fingerprint'], row['candidate_fingerprint']}:
                             self.blocked('instance changed before runtime update: ' + current_id, stale=True)
+                        pending_review = False
                         row['phase'] = 'updating'; atomic_json(self.journal, state)
                         changing = row
                         self.registry.update(desired, expected_current_fingerprint=current_fingerprint)
@@ -309,6 +312,13 @@ class InstanceUpgradeService:
             return result
         except Exception as exc:
             state.update(status='failed', failed=current_id, error=redact_text(str(exc)))
+            if mcp and pending_review:
+                # No writes were attempted for this row. Discard a stale review
+                # so the operator can resolve drift and obtain a new preview.
+                atomic_json(Path(state['backup']) / 'result.json', state)
+                self.journal.unlink()
+                sync_dir(self.journal.parent)
+                return dict(self._result(state, False), recovery_required=False)
             if mcp and changing is not None:
                 try:
                     return self._restore(state, changing)

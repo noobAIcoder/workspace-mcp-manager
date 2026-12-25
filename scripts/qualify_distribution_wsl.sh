@@ -149,7 +149,7 @@ assert p["release_commit"] == sys.argv[2], p
 PY
 
 $PREFIX/bin/workspace-mcp-manager-upgrade \
-  --check --qualification --repository "$REPOSITORY" --ref "$RELEASE_REF" --account-home "$ISO_HOME" \
+  --check --qualification --repository "$REPOSITORY" --ref "$REMOTE_SHA" --account-home "$ISO_HOME" \
   >"$TMP_ROOT/upgrade-check.json" || fail "remote upgrade check failed"
 python3 - "$TMP_ROOT/upgrade-check.json" "$REMOTE_SHA" <<'PY'
 import json, pathlib, sys
@@ -159,7 +159,7 @@ assert p["current_commit"] == p["remote_commit"] == sys.argv[2], p
 PY
 
 $PREFIX/bin/workspace-mcp-manager-upgrade \
-  --qualification --repository "$REPOSITORY" --ref "$RELEASE_REF" --account-home "$ISO_HOME" \
+  --qualification --repository "$REPOSITORY" --ref "$REMOTE_SHA" --account-home "$ISO_HOME" \
   >"$TMP_ROOT/upgrade-noop.out" 2>"$TMP_ROOT/upgrade-noop.err" \
   || fail "unchanged-release installed upgrade failed"
 python3 - "$TMP_ROOT/upgrade-noop.out" "$REMOTE_SHA" <<'PY'

@@ -204,6 +204,19 @@ class InstanceUpgradeTests(unittest.TestCase):
             self.service.apply(preview, preview['fingerprint'])
         self.assertFalse(self.calls)
 
+    def test_mcp_plan_changed_before_first_mutation_can_be_reviewed_again(self):
+        preview = self.mcp_preview('one')
+        updated = self.project(self.registry.get('one'))
+        updated['plan_fingerprint'] = 'f' * 64
+        self.projection.preview.side_effect = [self.project(DesiredInstance.from_dict(
+            preview['instances'][0]['candidate'])), updated]
+        result = self.service.apply(preview, preview['fingerprint'])
+        self.assertFalse(result['ok'])
+        self.assertFalse(result['recovery_required'])
+        self.assertFalse(self.service.journal.exists())
+        self.assertFalse(self.calls)
+        self.assertEqual(self.registry.get('one').to_dict(), self.originals['one'])
+
     def test_preview_is_read_only_and_explicit_about_lifecycle_and_paths(self):
         before = set(self.home.rglob('*'))
         preview = self.service.preview()
