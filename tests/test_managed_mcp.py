@@ -35,6 +35,23 @@ class ManagedMcpTests(unittest.TestCase):
         self.assertEqual(choice.instance_ids, ['one', 'two'])
         self.assertTrue(choice.mcp)
 
+    def test_bundled_inventory_guides_users_to_single_distribution(self):
+        from workspace_mcp_manager.distribution_runtime import RuntimeDefaults
+        release = self.home / 'release'
+        binaries = (release / 'runtimes/coding-tools-mcp/bin/coding-tools-mcp',
+                    release / 'runtimes/tunnel-client/tunnel-client')
+        for path in binaries:
+            path.parent.mkdir(parents=True)
+            path.touch()
+        defaults = RuntimeDefaults(release, *binaries)
+        with patch('workspace_mcp_manager.distribution_runtime.runtime_defaults', return_value=defaults):
+            items = ComponentInventory(self.paths).inspect()['components']
+        for path in binaries:
+            item = items[path.name]
+            self.assertEqual(item['manual_commands'], 'workspace-mcp-manager-setup')
+            row = next(row for row in item['installations'] if row['path'] == str(path))
+            self.assertIn('bundled-default', row['sources'])
+
     def test_inventory_separates_qualified_and_upstream_versions(self):
         result = ComponentInventory(self.paths).inspect()['components']['coding-tools-mcp']
         self.assertIsNone(result['latest_stable'])

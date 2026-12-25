@@ -248,6 +248,8 @@ class ComponentInventory:
                 "manual_commands": GUIDANCE[name], "latest_stable": None,
                 "upstream_checked": check_upstream, "upstream_error": None,
             }
+            if any("bundled-default" in item["sources"] for item in installations):
+                result["manual_commands"] = "workspace-mcp-manager-setup"
             if name == MCP:
                 from .managed_mcp import VERSION, patch_revision
                 result.update(qualified_version=VERSION, patch_revision=patch_revision())

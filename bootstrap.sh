@@ -924,9 +924,16 @@ setup_menu() {
   fi
   while ! $SETUP_EXIT; do
     if ! python3 -c 'import sys; raise SystemExit(sys.version_info < (3,10))' >/dev/null 2>&1; then
-      printf '\nWorkspace MCP Manager — Setup\nPython >=3.10 is required to inspect or install the manager.\n'
-      printf 'Install Python with the operating system package manager, then rerun setup.\n'
-      return 2
+      printf '\nWorkspace MCP Manager — Setup\nInstallation state: unknown\n'
+      printf 'Python >=3.10 is required for inspection. Guided setup reviews missing prerequisites.\n'
+      printf '7. Install and configure everything\n0. Exit\n\nChoice [0]: '
+      setup_read choice || return 0
+      case "$choice" in
+        0|'') return 0 ;;
+        7) setup_guided_task ;;
+        *) printf 'Choose 7 or 0.\n' ;;
+      esac
+      continue
     fi
     setup_inspect
     setup_render_menu

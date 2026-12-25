@@ -46,13 +46,14 @@ class ImportInstallerEdges(unittest.TestCase):
             self.assertEqual(os.readlink(command), '../lib/workspace-mcp/workspace-mcp-reboot')
             self.assertTrue(helper.is_file())
 
-    def test_arm_manager_install_does_not_acquire_tunnel_release(self):
+    def test_arm_install_requires_pinned_tunnel_before_activation(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = DistributionFixture(Path(directory), arch='aarch64')
             fixture.tunnel_archive.unlink()
             result = fixture.run()
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertFalse((fixture.current / 'runtimes/tunnel-client').exists())
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('tunnel-test.zip', result.stderr)
+            self.assertIsNone(fixture.current_target())
 
     def test_host_profiles_are_explicit(self):
         source = INSTALLER.read_text()
