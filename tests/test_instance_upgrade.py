@@ -107,6 +107,73 @@ class InstanceUpgradeTests(unittest.TestCase):
         self.assertTrue(preview['ok'], preview)
         return self.service.apply(preview, preview['fingerprint'])
 
+    def mcp_preview(self, *ids):
+        self.new = self.home / '.local/share/workspace-mcp-manager/mcp' / ('a' * 64) / 'bin/coding-tools-mcp'
+        patcher = mock.patch('workspace_mcp_manager.instance_upgrade.managed_binary', return_value=self.new)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return self.service.preview(mcp=True, selected=list(ids))
+
+    def test_selected_mcp_only_refresh_skips_current_and_keeps_tunnel(self):
+        preview = self.mcp_preview('one', 'two')
+        self.assertEqual([r['instance_id'] for r in preview['instances']], ['one', 'two'])
+        result = self.service.apply(preview, preview['fingerprint'])
+        self.assertTrue(result['ok'], result)
+        for iid, original in self.originals.items():
+            expected = deepcopy(original)
+            if iid != 'three':
+                expected['mcp']['binary'] = str(self.new)
+            self.assertEqual(self.registry.get(iid).to_dict(), expected)
+        self.assertEqual(self.calls, [('one', False), ('two', False)])
+        again = self.service.preview(mcp=True, selected=['one', 'two'])
+        self.assertEqual(again['instances'], [])
+        self.assertTrue(self.service.apply(again, again['fingerprint'])['ok'])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_mcp_failure_restores_original_and_stops(self):
+        preview = self.mcp_preview()
+        def fail_once(iid, **options):
+            if self.registry.get(iid).mcp.binary == str(self.new):
+                raise RuntimeError('health verification failed')
+            return self.apply_instance(iid, **options)
+        self.worker.apply.side_effect = fail_once
+        result = self.service.apply(preview, preview['fingerprint'])
+        self.assertFalse(result['ok'])
+        self.assertTrue(result['rolled_back'], result)
+        self.assertEqual(self.calls, [('one', True)])
+        for iid, original in self.originals.items():
+            self.assertEqual(self.registry.get(iid).to_dict(), original)
+        self.assertFalse(self.service.journal.exists())
+
+    def test_mcp_failed_restoration_recovers_original_only(self):
+        preview = self.mcp_preview('one', 'two')
+        self.fail = 'one'
+        result = self.service.apply(preview, preview['fingerprint'])
+        self.assertTrue(result['recovery_required'])
+        self.assertEqual(read_upgrade(self.service.journal)['entries'][0]['phase'], 'restoring')
+        self.fail = None
+        self.assertTrue(self.service.recover()['rolled_back'])
+        self.assertFalse(self.service.journal.exists())
+        self.assertEqual(self.registry.get('one').to_dict(), self.originals['one'])
+        self.assertEqual(self.registry.get('two').to_dict(), self.originals['two'])
+
+    def test_interrupted_mcp_upgrade_resumes_without_repeating_committed_restart(self):
+        preview = self.mcp_preview('one')
+        self.crash_after_apply = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.service.apply(preview, preview['fingerprint'])
+        self.assertTrue(self.service.recover()['ok'])
+        self.assertEqual(self.calls, [('one', False)])
+
+    def test_mcp_unknown_selection_and_tampered_preview_rejected(self):
+        with self.assertRaises(ManagerError):
+            self.mcp_preview('unknown')
+        preview = self.mcp_preview('one')
+        preview['instances'][0]['candidate']['tunnel']['binary'] = '/tmp/wrong'
+        with self.assertRaises(ManagerError):
+            self.service.apply(preview, preview['fingerprint'])
+        self.assertEqual(self.calls, [])
+
     def test_preview_is_read_only_and_explicit_about_lifecycle_and_paths(self):
         before = set(self.home.rglob('*'))
         preview = self.service.preview()

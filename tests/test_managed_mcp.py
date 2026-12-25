@@ -1,0 +1,106 @@
+"""Offline lifecycle tests. The wheel integration test uses a local mirror."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tests.test_component_inspection import paths_for
+from workspace_mcp_manager.cli import build_parser
+from workspace_mcp_manager.component_inspection import ComponentInventory
+from workspace_mcp_manager.distribution_runtime import runtime_defaults
+from workspace_mcp_manager.errors import ManagerError
+from workspace_mcp_manager.maintenance import Maintenance
+
+
+class ManagedMcpTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.paths = paths_for(self.home)
+        self.manual = self.home / '.local/opt/coding-tools-mcp/bin/coding-tools-mcp'
+        self.manual.parent.mkdir(parents=True)
+        self.manual.write_text('manual')
+        self.manual.chmod(0o755)
+
+    def test_install_and_selection_are_explicit(self):
+        parser = build_parser()
+        self.assertEqual(parser.parse_args(['host', 'tools', 'mcp']).tool_action, 'mcp')
+        choice = parser.parse_args(['instance', 'upgrade', 'preview', '--mcp',
+                                    '--instance', 'one', '--instance', 'two'])
+        self.assertEqual(choice.instance_ids, ['one', 'two'])
+        self.assertTrue(choice.mcp)
+
+    def test_inventory_separates_qualified_and_upstream_versions(self):
+        result = ComponentInventory(self.paths).inspect()['components']['coding-tools-mcp']
+        self.assertIsNone(result['latest_stable'])
+        self.assertEqual(result['qualified_version'], '0.5.0')
+        self.assertTrue(result['patch_revision'])
+
+    def provision(self, dest, *args, **kw):
+        exe = dest / 'bin/coding-tools-mcp'
+        exe.parent.mkdir()
+        exe.write_text('#!/bin/sh\nexit 0\n')
+        exe.chmod(0o755)
+
+    def test_repeat_failure_patch_only_upgrade_and_reference_guard(self):
+        from workspace_mcp_manager import managed_mcp as m
+        self.assertEqual(runtime_defaults(self.paths).coding_tools_mcp, self.manual)
+        with patch.object(m, '_provision', side_effect=self.provision) as provision, \
+                patch.object(Maintenance, 'runtime_references', return_value={}) as refs:
+            first = m.install(self.paths)
+            old = Path(first['binary'])
+            self.assertEqual(runtime_defaults(self.paths).coding_tools_mcp, old)
+            self.assertFalse(m.install(self.paths)['changed'])
+            self.assertEqual(provision.call_count, 1)
+            refs.return_value = {'unit:old.service': str(old)}
+            with patch.object(m, 'patch_revision', return_value='a' * 64):
+                provision.side_effect = ValueError('patch mismatch')
+                with self.assertRaises(ManagerError):
+                    m.install(self.paths)
+                self.assertEqual(runtime_defaults(self.paths).coding_tools_mcp, old)
+                provision.side_effect = self.provision
+                new = Path(m.install(self.paths)['binary'])
+                self.assertNotEqual(new, old)
+                self.assertTrue(old.exists())
+                self.assertEqual(runtime_defaults(self.paths).coding_tools_mcp, new)
+                with patch.object(m, 'patch_revision', return_value='b' * 64):
+                    with self.assertRaises(ManagerError):
+                        m.install(self.paths)
+                self.assertTrue(new.exists())
+                refs.return_value = {}
+                self.assertFalse(m.install(self.paths)['changed'])
+                self.assertFalse(old.exists())
+                self.assertTrue(new.exists())
+        self.assertEqual(self.manual.read_text(), 'manual')
+
+    def test_unowned_or_symlinked_installation_cannot_be_removed(self):
+        from workspace_mcp_manager import managed_mcp as m
+        with patch.object(m, '_provision', side_effect=self.provision), \
+                patch.object(Maintenance, 'runtime_references', return_value={}):
+            binary = Path(m.install(self.paths)['binary'])
+            root = binary.parents[2]
+            (root / ('9' * 64)).symlink_to(self.manual.parents[1], target_is_directory=True)
+            m.install(self.paths)
+            self.assertTrue(self.manual.is_file())
+            self.assertTrue((root / ('9' * 64)).is_symlink())
+
+    @unittest.skipUnless(os.environ.get('WMM_WHEELHOUSE'), 'requires the two locked wheels')
+    def test_real_wheel_and_venv(self):
+        from workspace_mcp_manager import managed_mcp as m
+        wheelhouse = Path(os.environ['WMM_WHEELHOUSE']).resolve()
+        uv = Path(shutil.which('uv') or '/missing')
+        result = m.install(self.paths, uv=uv, wheelhouse=wheelhouse)
+        binary = Path(result['binary'])
+        self.assertTrue(binary.is_file())
+        self.assertFalse(m.install(self.paths, uv=uv, wheelhouse=wheelhouse)['changed'])
+        subprocess.run([binary, '--help'], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([binary.parent / 'python', '-I', str(Path(__file__).with_name('verify_mcp.py'))],
+                       check=True, timeout=60)
+        self.assertEqual(self.manual.read_text(), 'manual')
+        self.assertEqual(ComponentInventory(self.paths).inspect()['components']['coding-tools-mcp']
+                         ['qualified_version'], result['version'])

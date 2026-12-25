@@ -50,6 +50,7 @@ class ComponentNavigationTests(unittest.TestCase):
                 app.screen.query_one("#manage-components", Button).press()
                 await pilot.pause()
                 self.assertIsInstance(app.screen, ComponentsScreen)
+                self.assertIn('component-install-mcp', {b.id for b in app.screen.query(Button)})
                 app.screen.query_one("#component-back", Button).press()
                 await pilot.pause()
                 self.assertIsInstance(app.screen, MainMenuScreen)
