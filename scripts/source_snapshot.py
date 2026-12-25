@@ -19,7 +19,8 @@ fixed += ['scripts/' + name for name in ('install.sh', 'upgrade.sh', 'bootstrap-
 def capture():
     names = set(fixed)
     listed = git(source, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'src/workspace_mcp_manager')
-    names.update(n.decode() for n in listed.split(b'\0') if n and n.endswith(b'.py'))
+    names.update(n.decode() for n in listed.split(b'\0')
+                 if n.endswith(b'.py') or (n.startswith(b'src/workspace_mcp_manager/patches/') and n.endswith(b'.patch')))
     result = {}
     for name in sorted(names):
         path = source / name

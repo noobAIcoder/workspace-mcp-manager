@@ -95,6 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     host_reboot_check.add_argument("--pretty", action="store_true")
     host_tools = host_sub.add_parser("tools")
     host_tools_sub = host_tools.add_subparsers(dest="tool_action", required=True)
+    host_tools_sub.add_parser("mcp", help="install or update Coding Tools MCP").add_argument("--pretty", action="store_true")
     host_tools_audit = host_tools_sub.add_parser("audit")
     host_tools_audit.add_argument("--pretty", action="store_true")
     host_tools_agents = host_tools_sub.add_parser("agents")
@@ -272,6 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     runtime = subparsers.add_parser("_runtime", help=argparse.SUPPRESS)
     runtime_sub = runtime.add_subparsers(dest="command", required=True)
+    runtime_sub.add_parser("tools-mcp")
     runtime_upgrade = runtime_sub.add_parser('instance-upgrade')
     runtime_upgrade.add_argument('action', choices=('preview', 'apply', 'recover'))
     for command in ("tunnel", "admission-guard"):
@@ -372,6 +374,8 @@ def _run_host(args: argparse.Namespace, paths: ManagerPaths) -> dict[str, Any]:
         return HostExecutionBridge(paths).run_reboot_check()
     if args.command == "tools":
         bridge = HostExecutionBridge(paths)
+        if args.tool_action == "mcp":
+            return bridge.run_tooling(["_runtime", "tools-mcp"], unit_fragment="tools-mcp")
         if args.tool_action == "audit":
             return bridge.run_tooling(["_runtime", "tools-audit"], unit_fragment="tools-audit")
         if args.tool_action == "agents":
@@ -532,6 +536,9 @@ def _run_runtime(
     registry: InstanceRegistry,
     paths: ManagerPaths,
 ) -> dict[str, Any] | None:
+    if args.command == 'tools-mcp':
+        from .managed_mcp import install
+        return install(paths)
     if args.command == 'instance-upgrade':
         try:
             request = json.load(sys.stdin)

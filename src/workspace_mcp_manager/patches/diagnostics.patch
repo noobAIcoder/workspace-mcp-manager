@@ -1,0 +1,105 @@
+--- a/coding_tools_mcp/server.py
++++ b/coding_tools_mcp/server.py
+@@ -1177,7 +1177,11 @@
+     },
+     "sensitive_env": {
+         "code": "SECRET_ENV_REJECTED",
+-        "suggested_fix": "Remove secret-looking or loader/startup environment variables from exec_command env.",
++        "suggested_fix": "Do not pass secrets or LD_*/loader/startup variables through exec_command env. Inspect the required library paths and ask the operator for the required scoped access.",
++    },
++    "filesystem_escape": {
++        "code": "WORKSPACE_PATH_DENIED",
++        "suggested_fix": "Use a workspace-relative path. For a specific external system file or device, request operator approval of its exact path and read/execute operation.",
+     },
+ }
+
+@@ -1826,7 +1830,10 @@
+                 normalize_rel_display(path, self.workspace.root) for path in self.workspace_write_paths()
+             ],
+             "enforced": enforced if self.workspace_mutation.structured_only else True,
+-            "enforced_by": "landlock" if enforced else "none",
++            "enforced_by": (
++                "not_applicable" if not self.workspace_mutation.structured_only
++                else ("landlock" if enforced else "none")
++            ),
+             "structured_write_tools": sorted(WORKSPACE_WRITE_TOOLS),
+             "warnings": warnings,
+         }
+@@ -1931,6 +1938,50 @@
+             "tmpdir": str(self.command_tmp_dir()),
+             "cache_dir": str(self.cache_dir),
+         }
++
++    def _toolchain_inventory(self) -> dict[str, Any]:
++        """Observe executable locations without changing PATH or sandbox grants.
++
++        A discovered binary is not proof that the confined command may execute it.
++        Only fixed toolchain locations and the effective configured PATH are probed.
++        """
++        # Diagnostics MUST NOT call _command_env: that creates runtime dirs.
++        env = self._base_command_env()
++        if not self.capabilities.skip_all_permissions:
++            env = {k: v for k, v in env.items() if not is_filtered_env_var(k, v) and k not in ECOSYSTEM_CACHE_ENV_NAMES}
++        if self.shell_env_policy.exclude:
++            env = {k: v for k, v in env.items() if not env_pattern_matches(k, self.shell_env_policy.exclude)}
++        if self.shell_env_policy.include_only:
++            env = {k: v for k, v in env.items() if env_pattern_matches(k, self.shell_env_policy.include_only)}
++        env.update(self.shell_env_policy.set)
++        env_path = env.get("PATH", "")
++        candidates = {
++            "python3": (), "node": (), "npm": (), "cmake": (),
++            "nvcc": ("/usr/local/cuda/bin/nvcc", "/usr/local/cuda-13.2/bin/nvcc"),
++            "trtexec": ("/usr/src/tensorrt/bin/trtexec", "/usr/bin/trtexec"),
++            "tegrastats": ("/usr/bin/tegrastats",),
++        }
++        result: dict[str, Any] = {}
++        for name, known in candidates.items():
++            on_path = shutil.which(name, path=env_path)
++            extra = list(known)
++            if name in {"node", "npm"}:
++                # nvm is not activated by non-interactive systemd services.
++                # Inspect a bounded number of versions, without invoking nvm.
++                nvm = Path.home() / ".nvm" / "versions" / "node"
++                if nvm.is_dir():
++                    extra.extend(str(p / "bin" / name) for p in sorted(nvm.iterdir(), reverse=True)[:32] if p.is_dir())
++            if name == "cmake":
++                extra.extend(("/opt/cmake/bin/cmake", "/usr/local/cmake/bin/cmake", "/snap/bin/cmake"))
++            alternate = next((str(path) for path in extra if Path(path).is_file() and os.access(path, os.X_OK)), None)
++            resolved = on_path or alternate
++            result[name] = {
++                "state": "on_path" if on_path else ("outside_path" if alternate else "not_discovered"),
++                "path": resolved,
++                "usable_in_exec": bool(on_path),
++            }
++        return {"effective_path": env_path, "tools": result,
++                "note": "Read-only, non-exhaustive discovery. Missing results do not prove uninstalled. Outside-PATH executables may still require sandbox grants."}
+
+     def _landlock_enforced(self, landlock: dict[str, Any]) -> bool:
+         return bool(landlock.get("available")) and self.landlock_enabled()
+@@ -2298,6 +2349,7 @@
+             **self._exec_environment_summary(),
+             "landlock_enabled": self._landlock_enforced(landlock),
+             "landlock_abi": landlock.get("abi_version"),
++            "toolchain": self._toolchain_inventory(),
+             "global_tmp_write": self.global_tmp_write_policy(),
+             "workspace_mutation_policy": mutation,
+             "warnings": warnings,
+--- a/coding_tools_mcp/tool_results.py
++++ b/coding_tools_mcp/tool_results.py
+@@ -89,7 +89,15 @@
+ def _render_exec_environment(payload: dict[str, Any]) -> str:
+     raw_landlock = payload.get("landlock")
+     landlock: dict[str, Any] = raw_landlock if isinstance(raw_landlock, dict) else {}
+-    state = "available" if landlock.get("available") else "unavailable"
++    # check_exec_environment exposes flat fields, unlike server_info.
++    # Do not report missing nested data as evidence Landlock is unavailable.
++    if isinstance(landlock.get("available"), bool):
++        available = landlock["available"]
++        enabled = landlock.get("enabled")
++    else:
++        available = isinstance(payload.get("landlock_abi"), int) and payload.get("landlock_abi", 0) > 0
++        enabled = payload.get("landlock_enabled")
++    state = "enabled" if enabled is True else ("available but disabled" if available else "unavailable")
+     warnings = payload.get("warnings") if isinstance(payload.get("warnings"), list) else []
+     suffix = "\n" + "\n".join(str(item) for item in warnings) if warnings else ""
+     return f"Execution environment checked. Landlock: {state}.{suffix}"

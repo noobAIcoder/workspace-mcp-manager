@@ -194,6 +194,7 @@ validate_candidate_source() {
   local required
   for required in \
     pyproject.toml \
+    requirements-coding-tools.lock \
     requirements-tui.lock \
     install-versions.lock \
     scripts/install.sh \
@@ -220,8 +221,9 @@ manager_source_digest() {
   "$BOOTSTRAP_PYTHON" - "$REPO" <<'PY'
 import hashlib, pathlib, sys
 root=pathlib.Path(sys.argv[1])
-paths=[root/"pyproject.toml", root/"requirements-tui.lock"]
+paths=[root/"pyproject.toml", root/"requirements-tui.lock", root/"requirements-coding-tools.lock"]
 paths.extend(sorted((root/"src/workspace_mcp_manager").rglob("*.py")))
+paths.extend(sorted((root/"src/workspace_mcp_manager/patches").glob("*.patch")))
 h=hashlib.sha256()
 for path in paths:
     rel=path.relative_to(root).as_posix().encode()
@@ -757,6 +759,7 @@ provision_manager() {
   cp -a -- "$REPO/src" "$stage/manager/src"
   cp -- "$REPO/pyproject.toml" "$stage/manager/pyproject.toml"
   cp -- "$REPO/requirements-tui.lock" "$stage/manager/requirements-tui.lock"
+  cp -- "$REPO/requirements-coding-tools.lock" "$stage/manager/requirements-coding-tools.lock"
   site="$stage/manager/tui-runtime/site-packages"
   mkdir -p -- "$site"
   UV_CACHE_DIR="$stage/.artifacts/uv-cache" "$uv" pip install \

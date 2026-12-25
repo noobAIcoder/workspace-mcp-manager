@@ -387,8 +387,13 @@ class Maintenance:
 
     def _bundled_references(self, status):
         """Collect exact text references to retained release roots, without secrets."""
+        roots = [str(self.root / 'releases' / item['id']) for item in status['releases']
+                 if item['id'] != status['current']]
+        return self.runtime_references(status['instances'], roots)
+
+    def runtime_references(self, instances, roots):
         sources = {}
-        for instance_id, declaration in status['instances'].items():
+        for instance_id, declaration in instances.items():
             sources['instance:' + instance_id] = json.dumps(declaration, sort_keys=True)
 
         setup = self.prefix / 'bin/workspace-mcp-manager-setup'
@@ -426,11 +431,6 @@ class Maintenance:
 
         # Also protect a historical release used by a direct (non-systemd)
         # process. Only record matching paths, never full process arguments.
-        roots = [
-            str(self.root / 'releases' / item['id'])
-            for item in status['releases']
-            if item['id'] != status['current']
-        ]
         proc = Path('/proc')
         if proc.is_dir():
             for process in proc.iterdir():

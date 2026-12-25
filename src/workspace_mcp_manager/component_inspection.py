@@ -87,6 +87,11 @@ class ComponentInventory:
             if path.is_absolute():
                 paths[name][path.resolve(strict=False)].add(source)
 
+        from .managed_mcp import managed_binary
+        managed = managed_binary(home)
+        if managed:
+            add(MCP, managed, "managed-default")
+
         for name in RUNTIMES:
             add(name, home / ".local/bin" / name, "local-bin")
             add(name, home / ".local/opt" / name / (
@@ -237,6 +242,12 @@ class ComponentInventory:
                 "manual_commands": GUIDANCE[name], "latest_stable": None,
                 "upstream_checked": check_upstream, "upstream_error": None,
             }
+            if name == MCP:
+                from .managed_mcp import VERSION, patch_revision
+                result.update(qualified_version=VERSION, patch_revision=patch_revision())
+                for item in installations:
+                    if "managed-default" in item["sources"]:
+                        item["patch_revision"] = Path(item["path"]).parents[1].name
             if check_upstream:
                 result["latest_stable"], result["upstream_error"] = self._latest(name)
                 latest = _version_tuple(result["latest_stable"])

@@ -1,0 +1,13 @@
+--- a/coding_tools_mcp/server.py
++++ b/coding_tools_mcp/server.py
+@@ -214,7 +214,9 @@
+ EXEC_PREVIEW_BYTES = 4096
+ MAX_ACTIVE_COMMANDS = 16
+ MAX_RETAINED_OUTPUT_COMMANDS = 32
+-COMPLETED_COMMAND_TTL_SECONDS = 300
++# Bounded in-memory retention survives client reconnections (not server restarts).
++# Capacity limits below remain authoritative regardless of this TTL.
++COMPLETED_COMMAND_TTL_SECONDS = 3600
+ MAX_RUNTIME_OUTPUT_BYTES = 16 * 1024 * 1024
+ # timeout_ms is the total process lifetime and yield_time_ms is only how long
+ # the call waits before returning a command_id. They are separate budgets: a

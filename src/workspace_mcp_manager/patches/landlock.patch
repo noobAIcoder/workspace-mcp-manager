@@ -1,0 +1,77 @@
+--- a/coding_tools_mcp/server.py
++++ b/coding_tools_mcp/server.py
+@@ -346,6 +346,12 @@
+     "/etc/debian_version",
+     "/etc/os-release",
+     "/etc/lsb-release",
++)
++TRUSTED_METADATA_READ_FILES = (
++    "/etc/passwd",
++    "/var/lib/dpkg/status",
++    "/var/lib/dpkg/triggers/File",
++    "/var/lib/dpkg/triggers/Unincorp",
+ )
+ GIT_READ_ROOTS = (
+     "/etc/gitconfig",
+@@ -3420,6 +3426,7 @@
+                     guard_allow_roots(),
+                     write_roots=self.landlock_write_roots(),
+                     workspace_writable=not self.workspace_mutation.structured_only,
++                    trusted_metadata=self.permission_mode == "trusted",
+                 )
+                 popen_cmd = landlock_exec_argv(landlock_fd, cmd)
+                 popen_shell = False
+@@ -5274,6 +5281,7 @@
+     *,
+     write_roots: list[Path] | None = None,
+     workspace_writable: bool = True,
++    trusted_metadata: bool = False,
+ ) -> int:
+     version = landlock_abi_version()
+     handled = landlock_handled_access(version)
+@@ -5308,6 +5316,17 @@
+             add_landlock_path(ruleset_fd, write_root, workspace_access, required=False)
+         for read_root in read_roots:
+             add_landlock_path(ruleset_fd, Path(read_root), readonly_access, required=False)
++        if trusted_metadata:
++            for filename in TRUSTED_METADATA_READ_FILES:
++                add_landlock_path(
++                    ruleset_fd, Path(filename), LANDLOCK_ACCESS_FS_READ_FILE,
++                    required=False, expected_type=stat.S_IFREG,
++                )
++            # dpkg-query scans this directory even when no updates are pending.
++            add_landlock_path(
++                ruleset_fd, Path("/var/lib/dpkg/updates"), LANDLOCK_ACCESS_FS_READ_DIR,
++                required=False, expected_type=stat.S_IFDIR,
++            )
+         for special in SPECIAL_DEVICE_PATHS:
+             add_landlock_path(ruleset_fd, Path(special), device_access, required=False)
+         for special_dir in ("/proc/self", "/proc/thread-self", "/dev/fd"):
+@@ -5318,9 +5337,14 @@
+     return ruleset_fd
+
+
+-def add_landlock_path(ruleset_fd: int, path: Path, allowed_access: int, *, required: bool = True) -> None:
++def add_landlock_path(
++    ruleset_fd: int, path: Path, allowed_access: int, *, required: bool = True, expected_type: int | None = None
++) -> None:
++    flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_CLOEXEC
++    if expected_type is not None:
++        flags |= os.O_NOFOLLOW
+     try:
+-        fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | os.O_CLOEXEC)
++        fd = os.open(path, flags)
+     except OSError as exc:
+         if required:
+             raise ToolFailure(
+@@ -5331,6 +5355,10 @@
+             ) from exc
+         return
+     try:
++        # A rule for a single file must never become a subtree grant. Check
++        # the same descriptor that the kernel will use for the rule.
++        if expected_type is not None and stat.S_IFMT(os.fstat(fd).st_mode) != expected_type:
++            return
+         path_attr = LandlockPathBeneathAttr(allowed_access & landlock_path_allowed_access(path), fd)
+         rc = libc_syscall(SYS_LANDLOCK_ADD_RULE, ruleset_fd, LANDLOCK_RULE_PATH_BENEATH, ctypes.byref(path_attr), 0)
+         if rc < 0 and required:

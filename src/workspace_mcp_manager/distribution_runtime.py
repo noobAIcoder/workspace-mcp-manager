@@ -99,6 +99,11 @@ def executing_distribution_root(*, module_file: Path | None = None) -> Path | No
 
 def _external_executable(paths: ManagerPaths, name: str, *, installed: bool) -> Path:
     home = paths.account_home
+    if name == "coding-tools-mcp":
+        from .managed_mcp import managed_binary
+        binary = managed_binary(home)
+        if binary:
+            return binary
     stable = (
         home / ".local/opt/coding-tools-mcp/bin/coding-tools-mcp"
         if name == "coding-tools-mcp"
