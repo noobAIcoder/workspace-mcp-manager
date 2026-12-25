@@ -62,3 +62,26 @@ private temp, unrelated denial and Unix-socket PostgreSQL checks through the
 actual connector. Confirm the selected binary survives regeneration. No
 operator instance was migrated and no application, database or D3 trial
 was touched. The diagnostic patch leaves PATH unchanged.
+
+## Setup launcher failure after an installed upgrade
+
+The existing DIST-02, DIST-03, DIST-05 through DIST-08 and DIST-13
+requirements at `0fa81c8` already require immutable releases, verified
+setup ownership, forward recovery after activation and untouched instances.
+No specification change is needed. The affected code is the shared Python
+selector, the installed upgrade frontend and the installer integrity checks.
+
+### TODO_TDD
+
+The previous acquisition fixture delegates to host Python. Its standard
+library lives outside the release. The earlier ARM transition also inherited
+bytecode suppression. Neither test covers first imports inside the previous
+release during upgrade. A clean ARM installation with bytecode suppression,
+followed by a normal upgrade, gained five unlisted hashlib and json caches
+and failed recovery despite unchanged recorded files.
+
+Give the existing acquisition test an uncached standard library module
+inside the old release. Upgrade with an ordinary shell environment. Check
+the unchanged old release, setup link, active release and receipt. Exercise
+real acquisition in a disposable account. Preserve rejection of modified
+content and foreign launchers. Keep the WSL result separate from fixtures.

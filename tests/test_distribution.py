@@ -49,10 +49,14 @@ def make_python_archive(path: Path) -> str:
     script = (
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
+        'export PYTHONPATH="${0%/*}/../lib${PYTHONPATH:+:$PYTHONPATH}"\n'
         f"exec {shlex_quote(sys.executable)} \"$@\"\n"
     ).encode()
     with tarfile.open(path, "w:gz") as archive:
         add_tar_file(archive, "python/bin/python3", script, 0o755)
+        # A real release contains its own standard library. Archive validation
+        # first imports this module during the next installed upgrade.
+        add_tar_file(archive, "python/lib/tarfile.py", Path(tarfile.__file__).read_bytes())
     return identity
 
 
@@ -905,6 +909,10 @@ class DistributionAcquisitionTests(unittest.TestCase):
             self.assertNotEqual(a_sha, b_sha)
 
             upgrader = home / ".local/bin/workspace-mcp-manager-upgrade"
+            previous = home / f".local/lib/workspace-mcp-manager/releases/dist-{a_sha}"
+            before = snapshot_tree(previous)
+            env.pop("PYTHONDONTWRITEBYTECODE", None)
+            env.pop("PYTHONPYCACHEPREFIX", None)
             upgraded = subprocess.run(
                 [
                     str(upgrader),
@@ -929,7 +937,11 @@ class DistributionAcquisitionTests(unittest.TestCase):
             self.assertEqual(json.loads(upgraded.stdout)["release_commit"], b_sha)
             current = home / ".local/lib/workspace-mcp-manager/current"
             self.assertEqual(os.readlink(current), f"releases/dist-{b_sha}")
-            self.assertTrue((home / f".local/lib/workspace-mcp-manager/releases/dist-{a_sha}").is_dir())
+            self.assertEqual(snapshot_tree(previous), before)
+            self.assertEqual(os.readlink(home / ".local/bin/workspace-mcp-manager-setup"),
+                             f"../lib/workspace-mcp-manager/releases/dist-{b_sha}/bin/workspace-mcp-manager-setup")
+            receipt = json.loads((home / ".local/state/workspace-mcp-manager/distribution.json").read_text())
+            self.assertEqual(receipt["distribution_id"], f"dist-{b_sha}")
 
 
 if __name__ == "__main__":
