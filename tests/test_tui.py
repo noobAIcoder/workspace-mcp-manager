@@ -49,7 +49,7 @@ class ManagerClientTests(unittest.TestCase):
             client.install_mcp()
             client.apply_mcp(client.preview_mcp(['one', 'two']))
         self.assertEqual(calls[0], ('host', 'tools', 'mcp'))
-        self.assertEqual(calls[1], ('instance', 'upgrade', 'preview', '--mcp', '--instance', 'one',
+        self.assertEqual(calls[1], ('instance', 'upgrade', 'preview', '--instance', 'one',
                                     '--instance', 'two'))
         self.assertFalse(Path(calls[-1][4]).exists())
 

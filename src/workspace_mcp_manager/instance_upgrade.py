@@ -71,6 +71,9 @@ class InstanceUpgradeService:
         if self.journal.exists() or self.journal.is_symlink():
             self.blocked('recover the pending instance upgrade first')
         defaults, prefix, manifest = self.target(mcp=mcp)
+        unified = bool(manifest['components'].get('coding_tools_mcp', {}).get('patch_revision'))
+        if unified and mcp:
+            self.blocked('the current distribution upgrades both runtimes together; omit --mcp')
         binary = managed_binary(self.paths.account_home, qualified=True) if mcp else defaults.coding_tools_mcp
         if not binary:
             self.blocked('install Coding Tools MCP first with host tools mcp')
@@ -78,7 +81,7 @@ class InstanceUpgradeService:
         if selected is None:
             selected = []
         if (not isinstance(selected, list) or not all(isinstance(i, str) for i in selected)
-                or len(selected) != len(set(selected)) or (selected and not mcp)
+                or len(selected) != len(set(selected)) or (selected and not (mcp or unified))
                 or set(selected) - {d.instance_id.value for d in declarations}):
             self.blocked('unknown or duplicate instance selection')
         rows = []
@@ -92,16 +95,21 @@ class InstanceUpgradeService:
             candidate['mcp']['binary'] = str(binary)
             if not mcp:
                 candidate['tunnel']['binary'] = str(defaults.tunnel_client)
+            if unified and candidate == original:
+                continue
             proposed = DesiredInstance.from_dict(candidate)
             present = candidate['lifecycle']['deployment'] == 'present'
             view = self.projection.preview(proposed) if present else None
             valid = not present or (view.get('ok', False) and view['proposed_plan']['valid'] and view['collision_result']['clear'])
-            if mcp and valid and view and not self._mcp_operations(view):
+            if (mcp or unified) and valid and view and not self._mcp_operations(view):
                 valid = False
-                view['errors'].append('resolve unrelated deployment changes before updating MCP')
+                view['errors'].append('resolve unrelated deployment changes before updating runtimes')
+            # Changing the MCP unit already schedules both restarts. A tunnel-only
+            # path change is read at service startup and produces no unit diff.
+            force = not mcp and (not unified or original['mcp']['binary'] == str(binary))
             rows.append({'instance_id': desired.instance_id.value, 'original': original, 'candidate': candidate,
                          'original_fingerprint': desired.fingerprint(), 'candidate_fingerprint': proposed.fingerprint(),
-                         'force_restart': not mcp and candidate['lifecycle'] == {'deployment': 'present', 'runtime': 'running'},
+                         'force_restart': force and candidate['lifecycle'] == {'deployment': 'present', 'runtime': 'running'},
                          'plan_fingerprint': view['plan_fingerprint'] if view else None,
                          'valid': bool(valid), 'errors': view.get('errors', []) if view else [],
                          'operations': view.get('semantic_operations', []) if view else []})
@@ -111,6 +119,9 @@ class InstanceUpgradeService:
                   'product_version': manifest['product_version'], 'components': manifest['components'], 'instances': rows}
         if mcp:
             result.update(schema_version=2, selected=sorted(selected), mcp_binary=str(binary))
+        elif unified:
+            result.update(schema_version=3, selected=sorted(selected), mcp_binary=str(binary),
+                          tunnel_binary=str(defaults.tunnel_client))
         result['fingerprint'] = digest(result)
         return result
 
@@ -126,7 +137,7 @@ class InstanceUpgradeService:
                         self.blocked('instance upgrade preview contains blockers')
                     if fresh != reviewed or expected_fingerprint != fresh['fingerprint']:
                         self.blocked('instance upgrade preview is stale; review again', stale=True)
-                    if mcp and not fresh['instances']:
+                    if fresh['schema_version'] >= 2 and not fresh['instances']:
                         return {'ok': True, 'action': 'instance-upgrade', 'completed': [], 'changed': False}
                     token = uuid.uuid4().hex
                     backup_root = self.paths.state_root / 'backups'
@@ -224,6 +235,7 @@ class InstanceUpgradeService:
     def _continue(self, state):
         current_id = None
         mcp = state['schema_version'] == 2
+        reviewed_subset = state['schema_version'] in (2, 3)
         changing = None
         pending_review = False
         try:
@@ -233,7 +245,7 @@ class InstanceUpgradeService:
                 self.blocked('instance upgrade backup is missing or unsafe')
             actual = {d.instance_id.value: d for d in self.registry.list()}
             names = {row['instance_id'] for row in state['entries']}
-            if not names <= set(actual) or (not mcp and names != set(actual)):
+            if not names <= set(actual) or (not reviewed_subset and names != set(actual)):
                 self.blocked('configured instance set changed during upgrade')
             binary = managed_binary(self.paths.account_home, qualified=True) if mcp else None
             for row in state['entries']:
@@ -262,7 +274,7 @@ class InstanceUpgradeService:
                 desired = DesiredInstance.from_dict(row['candidate'])
                 pending_review = row['phase'] == 'pending'
                 with upgrade_authority(self.paths.state_root, current_id):
-                    if mcp and row['phase'] in {'updating', 'applying'}:
+                    if reviewed_subset and row['phase'] in {'updating', 'applying'}:
                         changing = row
                     print('Refreshing instance: ' + current_id + '…', file=sys.stderr, flush=True)
                     committed = self._committed_apply(state, row) if row['phase'] == 'applying' else None
@@ -275,8 +287,8 @@ class InstanceUpgradeService:
                         view = self.projection.preview(desired) if desired.lifecycle.to_dict()['deployment'] == 'present' else None
                         if view and (not view['proposed_plan']['valid'] or not view['collision_result']['clear']):
                             self.blocked('instance reconciliation is blocked: ' + current_id)
-                        if mcp and view and not self._mcp_operations(view):
-                            self.blocked('unrelated changes during MCP update: ' + current_id)
+                        if reviewed_subset and view and not self._mcp_operations(view):
+                            self.blocked('unrelated changes during runtime update: ' + current_id)
                         if row['phase'] == 'pending' and view and view['plan_fingerprint'] != row['plan_fingerprint']:
                             self.blocked('instance plan changed since review: ' + current_id, stale=True)
                         current_fingerprint = self.registry.get(current_id).fingerprint()
@@ -298,7 +310,7 @@ class InstanceUpgradeService:
                     changing = None
                     print('Completed instance: ' + current_id, file=sys.stderr, flush=True)
             current = {d.instance_id.value: d.fingerprint() for d in self.registry.list()
-                       if not mcp or d.instance_id.value in names}
+                       if not reviewed_subset or d.instance_id.value in names}
             if current != {row['instance_id']: row['candidate_fingerprint'] for row in state['entries']}:
                 self.blocked('instance declarations changed before upgrade completion', stale=True)
             state.update(status='completed', failed=None, error=None)
@@ -312,14 +324,14 @@ class InstanceUpgradeService:
             return result
         except Exception as exc:
             state.update(status='failed', failed=current_id, error=redact_text(str(exc)))
-            if mcp and pending_review:
+            if reviewed_subset and pending_review:
                 # No writes were attempted for this row. Discard a stale review
                 # so the operator can resolve drift and obtain a new preview.
                 atomic_json(Path(state['backup']) / 'result.json', state)
                 self.journal.unlink()
                 sync_dir(self.journal.parent)
                 return dict(self._result(state, False), recovery_required=False)
-            if mcp and changing is not None:
+            if reviewed_subset and changing is not None:
                 try:
                     return self._restore(state, changing)
                 except Exception as rollback:

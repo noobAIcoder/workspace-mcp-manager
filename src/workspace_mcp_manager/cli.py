@@ -95,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     host_reboot_check.add_argument("--pretty", action="store_true")
     host_tools = host_sub.add_parser("tools")
     host_tools_sub = host_tools.add_subparsers(dest="tool_action", required=True)
-    host_tools_sub.add_parser("mcp", help="install or update Coding Tools MCP").add_argument("--pretty", action="store_true")
+    host_tools_sub.add_parser("mcp", help="verify bundled MCP or install a legacy managed runtime").add_argument("--pretty", action="store_true")
     host_tools_audit = host_tools_sub.add_parser("audit")
     host_tools_audit.add_argument("--pretty", action="store_true")
     host_tools_agents = host_tools_sub.add_parser("agents")
@@ -424,7 +424,7 @@ def _run_instance(
     if args.command == 'upgrade':
         request = {'preview': _load_import_json(args.preview), 'expected_fingerprint': args.expected_preview_fingerprint} if args.upgrade_action == 'apply' else {}
         if args.upgrade_action == 'preview' and (args.mcp or args.instance_ids):
-            request = {'mcp': True, 'selected': args.instance_ids or []}
+            request = {'mcp': args.mcp, 'selected': args.instance_ids or []}
         return bridge.run_instance_upgrade(args.upgrade_action, request)
     if args.command == "import":
         if args.import_action == "list":

@@ -88,9 +88,15 @@ class ComponentInventory:
                 paths[name][path.resolve(strict=False)].add(source)
 
         from .managed_mcp import managed_binary
-        managed = managed_binary(home)
-        if managed:
-            add(MCP, managed, "managed-default")
+        from .distribution_runtime import runtime_defaults
+        defaults = runtime_defaults(self.paths)
+        if defaults.distribution_root and defaults.coding_tools_mcp.is_relative_to(defaults.distribution_root):
+            add(MCP, defaults.coding_tools_mcp, "bundled-default")
+            add(TUNNEL, defaults.tunnel_client, "bundled-default")
+        else:
+            managed = managed_binary(home)
+            if managed:
+                add(MCP, managed, "managed-default")
 
         for name in RUNTIMES:
             add(name, home / ".local/bin" / name, "local-bin")
@@ -191,14 +197,14 @@ class ComponentInventory:
             if not python.is_file():
                 continue
             code = "import importlib.metadata as m; print(m.version('coding-tools-mcp'))"
-            args = [str(python), "-I", "-c", code]
+            args = [str(python), "-IB", "-c", code]
             if site is not None:
                 code = (
                     "import importlib.metadata as m,sys; "
                     "sys.path.insert(0,sys.argv[1]); "
                     "print(m.version('coding-tools-mcp'))"
                 )
-                args = [str(python), "-I", "-c", code, str(site)]
+                args = [str(python), "-IB", "-c", code, str(site)]
             version = self._probe(args)
             if version and _version_tuple(version):
                 row["version"] = version
@@ -246,7 +252,9 @@ class ComponentInventory:
                 from .managed_mcp import VERSION, patch_revision
                 result.update(qualified_version=VERSION, patch_revision=patch_revision())
                 for item in installations:
-                    if "managed-default" in item["sources"]:
+                    if "bundled-default" in item["sources"]:
+                        item["patch_revision"] = result["patch_revision"]
+                    elif "managed-default" in item["sources"]:
                         item["patch_revision"] = Path(item["path"]).parents[1].name
             if check_upstream:
                 result["latest_stable"], result["upstream_error"] = self._latest(name)

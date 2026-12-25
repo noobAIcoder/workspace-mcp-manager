@@ -549,7 +549,7 @@ class ComponentsScreen(BaseScreen):
         yield Header()
         with Vertical(classes="page"):
             yield Static("[b]Manage Components[/b]", classes="title")
-            yield Static("Installing MCP leaves existing instances unchanged.", classes="card")
+            yield Static("Update Manager to install both runtimes. Migrate instances separately.", classes="card")
             yield DataTable(id="component-rows", cursor_type="row", zebra_stripes=True)
             yield Static("Select a component to see its path and official instructions.", id="component-detail", classes="card")
             yield TextArea("", read_only=True, id="component-instructions")
@@ -558,7 +558,7 @@ class ComponentsScreen(BaseScreen):
                 yield Button("Show in terminal", id="component-show")
                 yield Button("Open documentation", id="component-docs")
             with Horizontal(classes="actions"):
-                yield Button("Install/update MCP", id="component-install-mcp", classes="mutation-action")
+                yield Button("Verify bundled MCP", id="component-install-mcp", classes="mutation-action")
                 yield Button("Refresh local", id="component-refresh")
                 yield Button("Check upstream", id="component-upstream")
                 yield Button("Back", id="component-back")
@@ -689,7 +689,7 @@ class ComponentsScreen(BaseScreen):
     def button_pressed(self, event: Button.Pressed) -> None:
         match event.button.id:
             case "component-install-mcp":
-                self.manager_app.start_mutation("Install/update MCP", "@mcp", self.client.install_mcp)
+                self.manager_app.start_mutation("Verify bundled MCP", "@mcp", self.client.install_mcp)
             case "component-refresh":
                 self.refresh_authoritative()
             case "component-upstream":
@@ -731,7 +731,7 @@ class McpSelection(ModalScreen[list[str]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="mcp-box"):
-            yield Static("[b]Update MCP[/b]\nSelect idle instances. Space toggles a row.")
+            yield Static("[b]Update runtimes[/b]\nSelect idle instances. Space toggles a row.")
             yield SelectionList(*self.options)
             with Horizontal(classes="actions"):
                 yield Button("All", id="all-mcp")
@@ -763,7 +763,7 @@ class DashboardScreen(BaseScreen):
             with Horizontal(classes="actions"):
                 yield Button("Open", id="open", variant="primary")
                 yield Button("New instance", id="new")
-                yield Button("Update MCP", id="update-mcp", classes="mutation-action")
+                yield Button("Update runtimes", id="update-mcp", classes="mutation-action")
                 yield Button("Host", id="host")
                 yield Button("Refresh", id="refresh")
             yield Static("", id="screen-status")
@@ -867,17 +867,17 @@ class DashboardScreen(BaseScreen):
             return
         rows = preview["instances"]
         if not rows:
-            self.set_status("Selected instances already use this MCP build")
+            self.set_status("Selected instances already use both bundled runtimes")
             return
         names = ", ".join(row["instance_id"] for row in rows)
         running = ", ".join(row["instance_id"] for row in rows
                             if row["original"]["lifecycle"]["runtime"] == "running")
-        message = f"Switch {names} to {preview['mcp_binary']}."
+        message = f"Switch {names} to {preview['mcp_binary']} and {preview['tunnel_binary']}."
         if running:
             message += f"\n\nRestart MCP and tunnel sequentially for {running}. Active commands will stop."
         self.app.push_screen(
-            ConfirmModal("Update MCP", message),
-            lambda ok: self.manager_app.start_mutation("Update MCP", "@mcp",
+            ConfirmModal("Update runtimes", message),
+            lambda ok: self.manager_app.start_mutation("Update runtimes", "@mcp",
                                                        lambda: self.client.apply_mcp(preview)) if ok else None,
         )
 

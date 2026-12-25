@@ -41,7 +41,7 @@ def read_upgrade(path):
     try:
         data = json.loads(path.read_text(), object_pairs_hook=_unique)
         required = {'schema_version', 'token', 'account_home', 'prefix', 'registry_dir', 'target_root', 'target_release', 'backup', 'entries', 'status', 'failed', 'error'}
-        if not isinstance(data, dict) or set(data) != required or type(data['schema_version']) is not int or data['schema_version'] not in (1, 2):
+        if not isinstance(data, dict) or set(data) != required or type(data['schema_version']) is not int or data['schema_version'] not in (1, 2, 3):
             raise ValueError('unsupported instance upgrade journal')
         mcp = data['schema_version'] == 2
         if not re.fullmatch('[0-9a-f]{32}', data['token']) or not re.fullmatch('dist-[0-9a-f]{40}', data['target_release']):
@@ -66,7 +66,7 @@ def read_upgrade(path):
                 raise ValueError('invalid upgrade instance')
             names.append(iid)
             phases = {'pending', 'updating', 'applying', 'completed'}
-            if mcp:
+            if data['schema_version'] >= 2:
                 phases.add('restoring')
             if row['phase'] not in phases or type(row['force_restart']) is not bool:
                 raise ValueError('invalid instance upgrade phase')
@@ -95,7 +95,8 @@ def read_upgrade(path):
             if expected != candidate:
                 raise ValueError('upgrade changes fields other than runtime paths')
             lifecycle = original['lifecycle']
-            if row['force_restart'] != (not mcp and lifecycle == {'deployment': 'present', 'runtime': 'running'}):
+            force = not mcp and (data['schema_version'] == 1 or original['mcp']['binary'] == candidate['mcp']['binary'])
+            if row['force_restart'] != (force and lifecycle == {'deployment': 'present', 'runtime': 'running'}):
                 raise ValueError('invalid restart policy')
         if names != sorted(set(names)) or (data['failed'] is not None and data['failed'] not in names):
             raise ValueError('invalid upgrade instance sequence')

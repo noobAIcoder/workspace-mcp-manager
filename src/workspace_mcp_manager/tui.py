@@ -511,12 +511,12 @@ class ManagerClient:
         if not selected:
             raise TuiError("Select at least one instance")
         args = [value for iid in selected for value in ("--instance", iid)]
-        result = self.invoke("instance", "upgrade", "preview", "--mcp", *args,
+        result = self.invoke("instance", "upgrade", "preview", *args,
                              timeout=LONG_READ_TIMEOUT_SECONDS).payload
         if not result.get("ok"):
             errors = [f"{row['instance_id']}: {error}" for row in result.get("instances", [])
                       for error in row["errors"]]
-            raise TuiError(" / ".join(errors) or "MCP upgrade preview blocked")
+            raise TuiError(" / ".join(errors) or "Runtime upgrade preview blocked")
         return result
 
     def apply_mcp(self, preview: Mapping[str, Any]) -> Mapping[str, Any]:
