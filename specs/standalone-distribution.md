@@ -7,6 +7,45 @@ and GitHub release-channel promotion for `workspace-mcp-manager`. It supersedes
 only the shared-toolkit installer portion of P15. P15 remains authoritative for
 developer-tool audit/provisioning unrelated to distribution installation.
 
+## Managed Coding Tools MCP, revision 1
+
+For schema 4 this section supersedes the bundled product, runtime defaults,
+automatic refresh and guided provisioning rules below. Schema 3 recovery
+MUST retain its original interpretation.
+
+1. A Manager release MUST ship the existing wheel lock and compatibility
+   patches. Manager installation and upgrade MUST preserve the independent
+   MCP and tunnel installations, declarations and live services.
+2. The Components screen and host CLI MUST offer the same explicit MCP
+   install/update operation. It MUST verify the locked PyPI wheels, apply
+   only exact compatible patches and test the result before selection.
+   A failed installation MUST preserve the current build. An identical
+   build MUST be reusable offline. Show the upstream version and patch
+   revision separately from available upstream updates.
+3. Preserve the 32-command and 16 MiB limits with 3600-second in-memory
+   retention. Report actual Landlock and mutation enforcement, path and
+   environment denials and toolchain discovery without changing PATH or
+   access. In trusted mode only, add file reads for /etc/passwd,
+   /var/lib/dpkg/status and /var/lib/dpkg/triggers/{File,Unincorp} and
+   listing for /var/lib/dpkg/updates. Check opened object types without
+   following final symlinks. Workspace checks and write rules MUST remain.
+4. New instances MUST default to the verified managed executable when
+   installed and retain manual selection. Store concrete executable paths.
+   Permit one additional managed environment only during replacement.
+   Preserve both while referenced. After successful replacement remove
+   only an owned superseded build with no declaration, service, process
+   or pending recovery reference. Uncertain references MUST block removal.
+5. Update MCP MUST support one, several or all instances through the
+   existing reviewed upgrade, lock, journal and host reconciler. Revalidate
+   the preview before applying. Only mcp.binary MAY change. Skip unchanged
+   instances. Preserve stopped and absent intent. Verify each selected
+   instance before proceeding. A running instance MAY restart its own
+   MCP and dependent tunnel. All other instances MUST remain available.
+6. On failure stop the batch, restore and verify the affected declaration
+   and deployment, and retain completed migrations. Interrupted work or a
+   failed restoration MUST remain recoverable. Leave external runtimes
+   and historical distributions alone.
+
 ## Product boundary
 
 The atomic installed product is:
