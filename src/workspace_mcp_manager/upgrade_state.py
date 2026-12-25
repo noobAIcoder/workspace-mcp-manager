@@ -41,8 +41,9 @@ def read_upgrade(path):
     try:
         data = json.loads(path.read_text(), object_pairs_hook=_unique)
         required = {'schema_version', 'token', 'account_home', 'prefix', 'registry_dir', 'target_root', 'target_release', 'backup', 'entries', 'status', 'failed', 'error'}
-        if not isinstance(data, dict) or set(data) != required or type(data['schema_version']) is not int or data['schema_version'] != 1:
+        if not isinstance(data, dict) or set(data) != required or type(data['schema_version']) is not int or data['schema_version'] not in (1, 2):
             raise ValueError('unsupported instance upgrade journal')
+        mcp = data['schema_version'] == 2
         if not re.fullmatch('[0-9a-f]{32}', data['token']) or not re.fullmatch('dist-[0-9a-f]{40}', data['target_release']):
             raise ValueError('invalid upgrade identity')
         home = path.parents[3]
@@ -64,7 +65,10 @@ def read_upgrade(path):
             if not isinstance(iid, str) or len(iid) > 63 or not re.fullmatch('[a-z0-9]+(?:-[a-z0-9]+)*', iid):
                 raise ValueError('invalid upgrade instance')
             names.append(iid)
-            if row['phase'] not in {'pending', 'updating', 'applying', 'completed'} or type(row['force_restart']) is not bool:
+            phases = {'pending', 'updating', 'applying', 'completed'}
+            if mcp:
+                phases.add('restoring')
+            if row['phase'] not in phases or type(row['force_restart']) is not bool:
                 raise ValueError('invalid instance upgrade phase')
             for field in ('original_fingerprint', 'candidate_fingerprint'):
                 if not isinstance(row[field], str) or not re.fullmatch('[0-9a-f]{64}', row[field]):
@@ -78,12 +82,20 @@ def read_upgrade(path):
             if not isinstance(original, dict) or not isinstance(candidate, dict) or original.get('instance_id') != iid or candidate.get('instance_id') != iid:
                 raise ValueError('invalid declaration snapshot')
             expected = deepcopy(original)
-            expected['mcp']['binary'] = str(target / 'runtimes/coding-tools-mcp/bin/coding-tools-mcp')
-            expected['tunnel']['binary'] = str(target / 'runtimes/tunnel-client/tunnel-client')
+            if mcp:
+                binary = Path(candidate['mcp']['binary'])
+                store = home / '.local/share/workspace-mcp-manager/mcp'
+                if (binary.parents[2] != store or not re.fullmatch('[a-f0-9]{64}', binary.parents[1].name)
+                        or str(binary) != str(binary.parents[1] / 'bin/coding-tools-mcp')):
+                    raise ValueError('invalid managed MCP executable')
+                expected['mcp']['binary'] = str(binary)
+            else:
+                expected['mcp']['binary'] = str(target / 'runtimes/coding-tools-mcp/bin/coding-tools-mcp')
+                expected['tunnel']['binary'] = str(target / 'runtimes/tunnel-client/tunnel-client')
             if expected != candidate:
                 raise ValueError('upgrade changes fields other than runtime paths')
             lifecycle = original['lifecycle']
-            if row['force_restart'] != (lifecycle == {'deployment': 'present', 'runtime': 'running'}):
+            if row['force_restart'] != (not mcp and lifecycle == {'deployment': 'present', 'runtime': 'running'}):
                 raise ValueError('invalid restart policy')
         if names != sorted(set(names)) or (data['failed'] is not None and data['failed'] not in names):
             raise ValueError('invalid upgrade instance sequence')

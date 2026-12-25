@@ -117,7 +117,10 @@ def build_parser() -> argparse.ArgumentParser:
     upgrades = instance_sub.add_parser('upgrade', help='refresh all instance runtimes using the executing distribution')
     upgrade_sub = upgrades.add_subparsers(dest='upgrade_action', required=True)
     upgrade_preview = upgrade_sub.add_parser('preview')
-    upgrade_preview.add_argument('--all', action='store_true', required=True)
+    selection = upgrade_preview.add_mutually_exclusive_group(required=True)
+    selection.add_argument('--all', action='store_true')
+    selection.add_argument('--instance', dest='instance_ids', action='append', metavar='ID')
+    upgrade_preview.add_argument('--mcp', action='store_true', help='switch only the MCP executable')
     upgrade_apply = upgrade_sub.add_parser('apply')
     upgrade_apply.add_argument('--preview', type=Path, required=True)
     upgrade_apply.add_argument('--expected-preview-fingerprint', required=True)
@@ -420,6 +423,8 @@ def _run_instance(
     bridge = HostExecutionBridge(paths)
     if args.command == 'upgrade':
         request = {'preview': _load_import_json(args.preview), 'expected_fingerprint': args.expected_preview_fingerprint} if args.upgrade_action == 'apply' else {}
+        if args.upgrade_action == 'preview' and (args.mcp or args.instance_ids):
+            request = {'mcp': True, 'selected': args.instance_ids or []}
         return bridge.run_instance_upgrade(args.upgrade_action, request)
     if args.command == "import":
         if args.import_action == "list":
@@ -548,7 +553,7 @@ def _run_runtime(
             raise ManagerError(ErrorCode.CONFIG_INVALID, 'invalid instance upgrade request JSON') from exc
         service = InstanceUpgradeService(paths, registry)
         if args.action == 'preview':
-            return service.preview()
+            return service.preview(mcp=request.get('mcp') is True, selected=request.get('selected', []))
         if args.action == 'apply':
             if not isinstance(request.get('preview'), dict) or not isinstance(request.get('expected_fingerprint'), str):
                 raise ManagerError(ErrorCode.CONFIG_INVALID, 'reviewed instance upgrade preview and fingerprint required')

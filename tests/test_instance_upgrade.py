@@ -12,7 +12,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 
 from tests.helpers import sample_instance, sample_v2_instance
-from tests.test_setup_maintenance import release
+from tests.test_setup_maintenance import manager_only_release, release
 from workspace_mcp_manager.domain import DesiredInstance
 from workspace_mcp_manager.distribution_runtime import RuntimeDefaults
 from workspace_mcp_manager.errors import ManagerError
@@ -82,7 +82,7 @@ class InstanceUpgradeTests(unittest.TestCase):
     def project(self, desired):
         iid = desired.instance_id.value
         return {'ok': True, 'collision_result': {'clear': True}, 'errors': [],
-                'proposed_plan': {'valid': True, 'operations': [{'operation': 'NOOP' if iid in self.applied else 'UPDATE'}]},
+                'proposed_plan': {'valid': True, 'operations': [{'resource_id': 'mcp-unit', 'operation': 'NOOP' if iid in self.applied else 'UPDATE'}]},
                 'plan_fingerprint': digest([desired.fingerprint(), iid in self.applied]), 'semantic_operations': []}
 
     def apply_instance(self, iid, *, force_restart, action, expected_plan_fingerprint=None):
@@ -173,6 +173,36 @@ class InstanceUpgradeTests(unittest.TestCase):
         with self.assertRaises(ManagerError):
             self.service.apply(preview, preview['fingerprint'])
         self.assertEqual(self.calls, [])
+
+    def test_manager_only_upgrade_preserves_every_other_generated_resource(self):
+        from workspace_mcp_manager.generation import ResourceGenerator
+        target = manager_only_release(self.root, 'c')
+        (self.root / 'current').unlink()
+        (self.root / 'current').symlink_to('releases/' + target.name)
+        with mock.patch('workspace_mcp_manager.instance_upgrade.runtime_defaults',
+                        return_value=RuntimeDefaults(target, Path('/unused'), Path('/unused'))):
+            preview = self.mcp_preview('one')
+            row = preview['instances'][0]
+            generator = ResourceGenerator(self.paths)
+            def render(data):
+                return {r.resource_id: r.content for r in generator.generate(DesiredInstance.from_dict(data)).resources}
+            before, after = render(row['original']), render(row['candidate'])
+            self.assertEqual([k for k in before if before[k] != after[k]], ['mcp-unit'])
+            self.assertIn(str(self.new), after['mcp-unit'])
+            self.assertTrue(self.service.apply(preview, preview['fingerprint'])['ok'])
+            self.assertEqual(render(self.registry.get('one').to_dict()), after)
+
+    def test_mcp_preview_refuses_unrelated_reconciliation(self):
+        def with_drift(desired):
+            projected = self.project(desired)
+            projected['proposed_plan']['operations'].append({'operation': 'UPDATE', 'resource_id': 'tunnel-unit'})
+            return projected
+        self.projection.preview.side_effect = with_drift
+        preview = self.mcp_preview('two')
+        self.assertFalse(preview['ok'])
+        with self.assertRaises(ManagerError):
+            self.service.apply(preview, preview['fingerprint'])
+        self.assertFalse(self.calls)
 
     def test_preview_is_read_only_and_explicit_about_lifecycle_and_paths(self):
         before = set(self.home.rglob('*'))
