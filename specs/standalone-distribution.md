@@ -7,7 +7,33 @@ and GitHub release-channel promotion for `workspace-mcp-manager`. It supersedes
 only the shared-toolkit installer portion of P15. P15 remains authoritative for
 developer-tool audit/provisioning unrelated to distribution installation.
 
-## Managed Coding Tools MCP, revision 1
+## Unified distribution, revision 2
+
+This section takes precedence for new installations and upgrades. Existing
+unpatched schema 3 and Manager-only schema 4 releases MUST remain readable
+for inspection, migration and recovery.
+
+1. The sole installer MUST stage Manager, TUI, Python, uv, patched Coding
+   Tools MCP and Tunnel Client together. Use the complete schema 3 layout.
+   Record the patch revision in components.coding_tools_mcp.patch_revision.
+   The installer MUST verify the platform locks, wheel hashes, patch inputs
+   and outputs and both runtime entry points before activation. Runtime use
+   MUST NOT add bytecode to an immutable release.
+2. Activation MUST preserve declarations and running services. Defaults
+   MUST select both executables from this release. A bundled installation
+   MUST NOT create or select another independent MCP installation.
+3. A reviewed upgrade MUST migrate both executable paths serially, skip
+   current instances, preserve all other settings and stopped/absent intent,
+   and qualify each changed instance before continuing. It MUST reject
+   unrelated changes, restore a failed switch and support interrupted
+   recovery without repeating completed switches.
+4. Explicit reviewed maintenance MUST remove only verified inactive releases
+   and superseded Manager-owned MCP builds. It MUST require migration to
+   the active bundle, check health and references, recheck the review under
+   lock and fail closed on drift, pending operations or incomplete inspection.
+   External tools, profiles, workspaces, credentials and data MUST survive.
+
+## Historical Manager-only releases (managed Coding Tools MCP, revision 1)
 
 For schema 4 this section supersedes the bundled product, runtime defaults,
 automatic refresh and guided provisioning rules below. Schema 3 recovery

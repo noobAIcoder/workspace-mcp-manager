@@ -12,7 +12,8 @@
 | `src/workspace_mcp_manager/host_apply.py` | Locked, journaled host reconciliation and rollback | generated resources, systemd, owned PM1 Git keys |
 | `src/workspace_mcp_manager/lifecycle.py` | Complete lifecycle wrapper including present/stopped execution | delegates to host apply |
 | `src/workspace_mcp_manager/instance_upgrade.py` | Reviewed sequential instance-runtime upgrade and resume | canonical declarations, private backups/journal; delegates host reconciliation |
-| `src/workspace_mcp_manager/managed_mcp.py` | Locked independent MCP installation, verification and selection | account-local managed MCP environments only |
+| `src/workspace_mcp_manager/managed_mcp.py` | Locked MCP patching and verification, legacy build selection | staged MCP site and legacy account-local builds |
+| `src/workspace_mcp_manager/maintenance.py` | Reviewed cleanup and reference checks | verified inactive distributions and superseded managed MCP builds |
 | `src/workspace_mcp_manager/patches/` | Qualified MCP compatibility changes | applied only to a new isolated installation |
 | `src/workspace_mcp_manager/upgrade_state.py` | Python 3.10-compatible upgrade journal validation and scoped worker authority | none |
 | `src/workspace_mcp_manager/development_environment.py` | PM1 GitHub profile, local Git identity/transport and agent-provider reconciliation | exact repository-local owned keys only |
