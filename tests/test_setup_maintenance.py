@@ -127,12 +127,66 @@ class MaintenanceTests(unittest.TestCase):
         self.addCleanup(self.removal.stop)
         self.addCleanup(self.units.stop)
 
-    def test_prune_checks_references_and_removes_only_verified_obsolete_releases(self):
+    def unified(self):
         add_bundled_runtimes(self.a)
         path = self.a / 'install.json'
         data = json.loads(path.read_text())
         data['components']['coding_tools_mcp']['patch_revision'] = 'd' * 64
         path.write_text(json.dumps(data))
+        self.service.write_receipt(self.a)
+
+    def test_prune_requires_migrated_and_healthy_instances(self):
+        from tests.helpers import sample_instance
+        self.unified()
+        raw = sample_instance()
+        self.service.registry.mkdir(parents=True)
+        path = self.service.registry / (raw['instance_id'] + '.json')
+        path.write_text(json.dumps(raw))
+        with self.assertRaisesRegex(MaintenanceError, 'migrate'):
+            self.service.preview('prune')
+        raw['mcp']['binary'] = str(self.a / 'runtimes/coding-tools-mcp/bin/coding-tools-mcp')
+        raw['tunnel']['binary'] = str(self.a / 'runtimes/tunnel-client/tunnel-client')
+        path.write_text(json.dumps(raw))
+        with mock.patch('workspace_mcp_manager.lifecycle.HostApplyService._qualify',
+                        side_effect=MaintenanceError('unhealthy')):
+            with self.assertRaisesRegex(MaintenanceError, 'unhealthy'):
+                self.service.preview('prune')
+        self.assertTrue(self.b.is_dir())
+
+    def test_prune_handles_legacy_default_and_detects_modified_receipts(self):
+        from workspace_mcp_manager import managed_mcp as managed
+        self.unified()
+        directory = managed.root(self.home)
+        build = directory / ('d' * 64)
+        binary = build / managed.EXE
+        binary.parent.mkdir(parents=True)
+        binary.write_text('fixture')
+        binary.chmod(0o755)
+        (build / 'pyvenv.cfg').write_text('version = 3.12')
+        checksum = hashlib.sha256(binary.read_bytes()).hexdigest()
+        (build / managed.RECEIPT).write_text(json.dumps({
+            'owner': 'workspace-mcp-manager', 'version': managed.VERSION,
+            'patch_revision': build.name, 'files': {managed.EXE: checksum},
+            'executable_sha256': checksum}))
+        pointer = directory / 'default.json'
+        pointer.write_text(json.dumps({'patch_revision': build.name}))
+        with mock.patch.object(self.service, 'runtime_references', return_value={}) as refs:
+            review = self.service.preview('prune')
+            self.assertEqual(review['managed_mcp'], [build.name])
+            refs.return_value = {'unit:old.service': str(binary)}
+            with self.assertRaises(MaintenanceError):
+                self.service.apply(review, 'PRUNE')
+            refs.return_value = {}
+            binary.write_text('changed')
+            with self.assertRaises(MaintenanceError):
+                self.service.apply(review, 'PRUNE')
+            self.assertTrue(self.b.exists() and pointer.exists())
+            binary.write_text('fixture')
+            self.service.apply(review, 'PRUNE')
+            self.assertFalse(pointer.exists() or build.exists())
+
+    def test_prune_checks_references_and_removes_only_verified_obsolete_releases(self):
+        self.unified()
         other = manager_only_release(self.root, 'c')
         manual = self.prefix / 'bin/tunnel-client'
         manual.write_text('external')

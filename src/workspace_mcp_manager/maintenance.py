@@ -403,12 +403,15 @@ class Maintenance:
         units = self.home / '.config/systemd/user'
         if units.is_dir():
             for path in sorted(units.rglob('*')):
-                if path.suffix not in {'.service', '.timer', '.socket'}:
+                if path.suffix not in {'.service', '.timer', '.socket'} and not (
+                        path.suffix == '.conf' and path.parent.name.endswith('.d')):
                     continue
                 if path.is_symlink():
-                    sources['unit:' + path.name] = os.readlink(path)
+                    sources['unit-link:' + str(path.relative_to(units))] = str(path.resolve())
+                    if path.exists() and path.is_file():
+                        sources['unit-target:' + str(path.relative_to(units))] = path.read_text(errors='replace')
                 elif path.is_file():
-                    sources['unit:' + path.name] = path.read_text(encoding='utf-8', errors='replace')
+                    sources['unit:' + str(path.relative_to(units))] = path.read_text(encoding='utf-8', errors='replace')
 
         # A unit may remain loaded after its on-disk file has been deleted.
         listing = subprocess.run(
@@ -442,6 +445,8 @@ class Maintenance:
                     if process.stat().st_uid != os.getuid():
                         continue
                     argv = (process / 'cmdline').read_bytes().decode('utf-8', errors='replace')
+                    if require_complete and argv:
+                        argv += '\0' + os.readlink(process / 'exe')
                 except (FileNotFoundError, ProcessLookupError):
                     # The task exited between enumeration and observation.
                     continue
@@ -453,6 +458,83 @@ class Maintenance:
                 if matches:
                     sources['process:' + process.name] = ','.join(matches)
         return sources
+
+    def preview_prune(self):
+        status = self.status()
+        if status['recovery_required'] or status['ownership'] != 'standalone_distribution':
+            raise MaintenanceError('finish installation and pending work before pruning')
+        active = self.root / 'releases' / status['current']
+        release = validate_release(active)
+        receipt = read_json(self.state / 'distribution.json')
+        if (not re.fullmatch('[0-9a-f]{64}', release['components'].get('coding_tools_mcp', {}).get('patch_revision', ''))
+                or receipt.get('distribution_id') != active.name or receipt.get('release_path') != str(active)
+                or receipt.get('install_json_sha256') != hashlib.sha256((active / 'install.json').read_bytes()).hexdigest()):
+            raise MaintenanceError('pruning requires a verified active unified distribution')
+        self.validate_runtime(active)
+        paths = self.manager_paths()
+        from workspace_mcp_manager import managed_mcp
+        from workspace_mcp_manager.errors import ManagerError
+        from workspace_mcp_manager.domain import DesiredInstance
+        from workspace_mcp_manager.lifecycle import HostApplyService
+        from workspace_mcp_manager.registry import InstanceRegistry
+
+        worker = HostApplyService(paths, InstanceRegistry(self.registry))
+        for iid, raw in status['instances'].items():
+            desired = DesiredInstance.from_dict(raw)
+            if (desired.mcp.binary != str(active / 'runtimes/coding-tools-mcp/bin/coding-tools-mcp')
+                    or desired.tunnel.binary != str(active / 'runtimes/tunnel-client/tunnel-client')):
+                raise MaintenanceError('migrate both runtimes before pruning: ' + iid)
+            worker._qualify(desired)
+
+        candidates = [item['id'] for item in status['releases'] if item['id'] != active.name]
+        roots = [active.parent / item for item in candidates]
+        store = managed_mcp.root(self.home)
+        builds = []
+        if os.path.lexists(store):
+            if store.resolve() != store or not store.is_dir():
+                raise MaintenanceError('unsafe legacy MCP store')
+            try:
+                managed_mcp.managed_binary(self.home)
+                for folder in sorted(store.iterdir()):
+                    if folder.name == 'default.json':
+                        continue
+                    managed_mcp._verify_files(folder, managed_mcp._receipt(folder))
+                    if not (folder / 'pyvenv.cfg').is_file():
+                        raise MaintenanceError('unverified legacy MCP environment')
+                    builds.append(folder.name)
+                    roots.append(folder)
+            except (ValueError, RuntimeError, OSError, ManagerError) as exc:
+                raise MaintenanceError('unverified legacy MCP build: ' + str(exc)) from exc
+        refs = self.runtime_references(status['instances'], [str(p) for p in roots], require_complete=True)
+        for name in ('coding-tools-mcp', 'tunnel-client'):
+            path = self.prefix / 'bin' / name
+            if path.is_symlink():
+                refs['external launcher ' + name] = str(path.resolve())
+        for path in roots:
+            users = [label for label, value in refs.items() if str(path) in value or path.name in value]
+            if users:
+                raise MaintenanceError('still referenced: ' + path.name + ' by ' + ', '.join(sorted(users)))
+        payload = {'ok': True, 'action': 'prune', 'active': active.name, 'candidates': candidates,
+                   'managed_mcp': builds, 'instances': sorted(status['instances']),
+                   'retained_legacy': status['retained_legacy']}
+        payload['fingerprint'] = digest([payload, status['instances'], inventory(self.root),
+                                         inventory(store) if store.exists() else None])
+        return payload
+
+    def apply_prune(self, preview, confirmation):
+        if confirmation != 'PRUNE':
+            raise MaintenanceError('type PRUNE to confirm removal of obsolete distributions')
+        with self.locked(), self.quiescent_instances(self.declarations()):
+            fresh = self.preview_prune()
+            if fresh != preview:
+                raise MaintenanceError('prune preview changed; inspect again')
+            from workspace_mcp_manager.managed_mcp import root
+            store = root(self.home)
+            paths = [self.root / 'releases' / name for name in fresh['candidates']]
+            paths.extend(store / name for name in fresh['managed_mcp'])
+            pointer = store / 'default.json' if fresh['managed_mcp'] else None
+            removed = self.remove_obsolete(paths, pointer=pointer)
+            return {'ok': True, 'action': 'prune', 'active': fresh['active'], 'removed': removed}
 
     def preview_bundled_uninstall(self, component):
         if component not in {'mcp', 'tunnel'}:
@@ -526,39 +608,41 @@ class Maintenance:
             fresh = self.preview_bundled_uninstall(component)
             if preview.get('fingerprint') != fresh['fingerprint']:
                 raise MaintenanceError('uninstall preview changed; inspect again')
-            # Check every destination before removing any candidate, so a
-            # preexisting quarantine cannot cause avoidable partial cleanup.
-            for release_id in fresh['candidates']:
-                quarantine = self.root.parent / ('.workspace-mcp-manager-uninstall-bundle-' + release_id)
-                if quarantine.exists() or quarantine.is_symlink():
-                    raise MaintenanceError('old component-removal quarantine needs manual inspection: ' + str(quarantine))
-            removed = []
-            for release_id in fresh['candidates']:
-                path = self.root / 'releases' / release_id
-                # Always validate before moving, and never follow symlinked roots.
-                validate_release(path)
-                quarantine = self.root.parent / ('.workspace-mcp-manager-uninstall-bundle-' + release_id)
-                os.rename(path, quarantine)
-                sync_dir(self.root / 'releases')
-                # The rename is the removal commit point. An interruption
-                # during deletion cannot corrupt the active manager.
-                try:
-                    shutil.rmtree(quarantine)
-                    sync_dir(self.root.parent)
-                except OSError as exc:
-                    raise MaintenanceError(
-                        'manager remains installed; obsolete release is quarantined at '
-                        + str(quarantine) + ': ' + str(exc)
-                    ) from exc
-                removed.append(release_id)
+            removed = self.remove_obsolete([self.root / 'releases' / name for name in fresh['candidates']])
             return {
                 'ok': True, 'action': action, 'removed': removed,
                 'protected': fresh['protected'], 'active': fresh['active'],
             }
 
+    def remove_obsolete(self, paths, *, pointer=None):
+        # Validate every destination before the first rename. Never traverse a link.
+        pairs = [(path, self.root.parent / ('.workspace-mcp-manager-uninstall-bundle-' + path.name))
+                 for path in paths]
+        for path, quarantine in pairs:
+            if path.is_symlink() or not path.is_dir() or os.path.lexists(quarantine):
+                raise MaintenanceError('unsafe removal or existing quarantine: ' + str(quarantine))
+            if path.parent == self.root / 'releases':
+                validate_release(path)
+            if path.stat().st_dev != quarantine.parent.stat().st_dev:
+                raise MaintenanceError('cannot quarantine across filesystems')
+        if pointer is not None:
+            pointer.unlink(missing_ok=True)
+            sync_dir(pointer.parent)
+        for path, quarantine in pairs:
+            os.rename(path, quarantine)
+            sync_dir(path.parent)
+            try:
+                shutil.rmtree(quarantine)
+                sync_dir(quarantine.parent)
+            except OSError as exc:
+                raise MaintenanceError('obsolete installation quarantined at ' + str(quarantine)) from exc
+        return [path.name for path in paths]
+
     def preview(self, action, target=None):
         if list((self.state / 'imports').glob('*.json')):
             raise MaintenanceError('recover pending legacy imports before distribution maintenance')
+        if action == 'prune':
+            return self.preview_prune()
         if action in {'uninstall-mcp', 'uninstall-tunnel'}:
             return self.preview_bundled_uninstall(action.removeprefix('uninstall-'))
         if action not in {'rollback', 'uninstall'}:
@@ -701,6 +785,8 @@ class Maintenance:
         sync_dir(backup.parent)
 
     def apply(self, preview, confirmation):
+        if preview.get('action') == 'prune':
+            return self.apply_prune(preview, confirmation)
         if preview.get('action') in {'uninstall-mcp', 'uninstall-tunnel'}:
             return self.apply_bundled_uninstall(preview, confirmation)
         action = preview.get('action')
@@ -888,7 +974,7 @@ def main():
     parser.add_argument('--prefix', required=True)
     parser.add_argument('--lock-held', action='store_true')
     parser.add_argument('--action', choices=['status', 'preview', 'apply', 'recover'], required=True)
-    parser.add_argument('--operation', choices=['rollback', 'uninstall', 'uninstall-mcp', 'uninstall-tunnel'])
+    parser.add_argument('--operation', choices=['rollback', 'uninstall', 'uninstall-mcp', 'uninstall-tunnel', 'prune'])
     parser.add_argument('--target')
     parser.add_argument('--confirmation')
     args = parser.parse_args()

@@ -16,11 +16,11 @@ PREVIOUS = 'dist-' + 'b' * 40
 
 
 class GuidedSetupTests(unittest.TestCase):
-    def test_root_exposes_three_uninstall_actions(self):
+    def test_root_exposes_unified_upgrade_and_cleanup(self):
         output = self.run_menu()
         self.assertIn('1. Uninstall manager', output)
-        self.assertIn('2. Uninstall MCP', output)
-        self.assertIn('3. Uninstall tunnel', output)
+        self.assertIn('2. Migrate instance runtimes', output)
+        self.assertIn('3. Remove obsolete distributions', output)
         self.assertIn('4. Review manager update', output)
         self.assertNotIn('Install and configure everything', output)
 
@@ -88,15 +88,11 @@ esac
         output = self.run_menu(legacy=True)
         self.assertIn('8. Import legacy toolkit instances', output)
 
-    def test_component_uninstall_calls_preview_without_installing(self):
-        for option, component in [('2', 'mcp'), ('3', 'tunnel')]:
-            with self.subTest(component=component):
-                self.calls.unlink(missing_ok=True)
-                output = self.run_menu(option + '\n0\n')
-                self.assertIn('No unused bootstrap-bundled ' + component + ' releases to remove', output)
-                calls = self.calls.read_text()
-                self.assertIn('--maintenance-preview uninstall-' + component, calls)
-                self.assertNotIn('--maintenance-apply', calls)
+    def test_prune_calls_preview_without_installing(self):
+        output = self.run_menu('3\n0\n')
+        self.assertIn('No obsolete distributions to remove', output)
+        self.assertIn('--maintenance-preview prune', self.calls.read_text())
+        self.assertNotIn('--maintenance-apply', self.calls.read_text())
 
     def test_inspection_failure_does_not_claim_absence_or_zero_instances(self):
         output = self.run_menu(error='fixture inspection failure')
@@ -316,24 +312,20 @@ fi
         manager = self.home / '.local/lib/workspace-mcp-manager/releases' / CURRENT / 'bin/workspace-mcp-manager'
         manager.parent.mkdir(parents=True)
         self.fleet_marker = self.root / 'fleet-applied'
-        preview = {'ok':True, 'account_home':str(self.home), 'prefix':str(self.home / '.local'),
+        preview = {'ok':True, 'schema_version':3, 'account_home':str(self.home), 'prefix':str(self.home / '.local'),
                    'target_root':str(manager.parents[1]), 'target_release':CURRENT, 'fingerprint':'fleet-preview',
                    'product_version':'0.3.0', 'instances':[{'instance_id':'one', 'original':{'mcp':{'binary':'/old/mcp'},'tunnel':{'binary':'/old/tunnel'}},
                    'candidate':{'mcp':{'binary':'/new/mcp'},'tunnel':{'binary':'/new/tunnel'},'lifecycle':{'deployment':'present','runtime':'running'}},'force_restart':True,'valid':True,'errors':[]}]}
         manager.write_text('#!/bin/bash\ncase "$3" in\n preview) printf \'%s\\n\' ' + shlex.quote(json.dumps(preview)) + '\n;;\n apply) touch ' + shlex.quote(str(self.fleet_marker)) + '; printf \'%s\\n\' \'{"ok":true,"action":"instance-upgrade","completed":["one"],"remaining":[]}\';;\n *) exit 2;;\nesac\n')
         manager.chmod(0o755)
 
-    def test_bootstrap_does_not_offer_bundled_runtime_upgrade(self):
-        result = self.run_menu('0\n')
-        self.assertNotIn('Update all bundled components and instances', result.stdout)
-        self.assertNotIn('Install and configure everything', result.stdout)
-        self.assertIn('Uninstall MCP/Tunnel automatically converts old bundled managers', result.stdout)
-
-    def test_retired_bundled_setup_action_cannot_change_instances(self):
+    def test_review_can_be_cancelled_or_apply_only_instance_changes(self):
         self.prepare_full_upgrade()
-        result = self.run_menu('2\n0\n')
+        result = self.run_menu('2\n\n0\n')
         self.assertFalse(self.fleet_marker.exists())
-        self.assertIn('No unused bootstrap-bundled mcp releases to remove', result.stdout)
+        self.assertIn('Review all instance runtimes', result.stdout)
+        self.run_menu('2\nUPGRADE\n0\n')
+        self.assertTrue(self.fleet_marker.exists())
 
     def test_maintenance_resumes_recorded_instance_upgrade(self):
         self.prepare_full_upgrade()

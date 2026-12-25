@@ -537,7 +537,7 @@ class MainMenuScreen(BaseScreen):
 
 
 class ComponentsScreen(BaseScreen):
-    """Component inventory and the independent MCP installer."""
+    """Component inventory and verification."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -896,7 +896,7 @@ class DashboardScreen(BaseScreen):
                 if self.instance_ids:
                     self.app.push_screen(McpSelection(self.instance_ids, self.selected_instance()), self.review_mcp)
                 else:
-                    self.set_status("Refresh the instance list before updating MCP")
+                    self.set_status("Refresh the instance list before updating runtimes")
             case "new":
                 self.app.push_screen(NewInstanceScreen())
             case "host":

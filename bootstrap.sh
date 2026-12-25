@@ -194,7 +194,7 @@ if not p["ok"]:
  print("Blocked or interrupted: "+str(error))
 else:
  action=p.get("action") or ("legacy instances imported" if "completed" in p else "operation")
- print("Completed: "+{"noop":"manager already current", "install":"manager installed", "upgrade":"manager updated", "instance-upgrade":"instance runtimes refreshed", "migration":"manager installation upgraded", "recover":"recovery completed", "rollback":"previous manager version restored", "uninstall":"manager uninstalled", "uninstall-mcp":"bundled MCP release(s) removed", "uninstall-tunnel":"bundled tunnel release(s) removed"}.get(action, str(action).replace("_", " "))+".")
+ print("Completed: "+{"noop":"manager already current", "install":"manager installed", "upgrade":"manager updated", "instance-upgrade":"instance runtimes refreshed", "migration":"manager installation upgraded", "recover":"recovery completed", "rollback":"previous manager version restored", "uninstall":"manager uninstalled", "prune":"obsolete distributions removed"}.get(action, str(action).replace("_", " "))+".")
 if p.get("backup"): print("Preserved data: "+p["backup"])
 if p.get("product_version"): print("Manager version: "+p["product_version"])
 if p.get("completed_instances"): print("Removed deployments: "+", ".join(p["completed_instances"]))
@@ -500,10 +500,10 @@ setup_render_menu() {
     *) primary='Install or update manager (unavailable: verify installation status first)'; open+=' (unavailable: verify installation status first)' ;;
   esac
   if $pending; then primary+=' (unavailable: recover in Maintenance first)'; fi
-  printf '\n1. Uninstall manager\n2. Uninstall MCP\n3. Uninstall tunnel\n4. %s\n5. %s\n6. Maintenance\n7. Installation details\n' "$primary" "$open"
+  printf '\n1. Uninstall manager\n2. Migrate instance runtimes\n3. Remove obsolete distributions\n4. %s\n5. %s\n6. Maintenance\n7. Installation details\n' "$primary" "$open"
   $legacy && printf '8. Import legacy toolkit instances\n'
-  printf '\nUninstall MCP/Tunnel automatically converts old bundled managers and removes unused bundles.\n'
-  printf 'The TUI and external runtimes under ~/.local/opt are preserved.\n'
+  printf '\nInstall the unified distribution, migrate instances, then remove obsolete releases.\n'
+  printf 'Migration preserves individual settings. External tools are left in place.\n'
   printf '0. Exit\n\nChoice [0]: '
 }
 
@@ -623,7 +623,7 @@ try:
  for name,component in p.get('components',{}).items(): print('  '+name+': '+component['version'])
  for row in p.get('instances',[]):
   c=row['candidate']; o=row['original']; state=c['lifecycle']
-  effect='restart and verify readiness' if row['force_restart'] else ('reconcile and keep stopped' if state['deployment']=='present' else 'configuration only; remain absent')
+  effect='restart and verify readiness' if state['runtime']=='running' else ('reconcile and keep stopped' if state['deployment']=='present' else 'configuration only; remain absent')
   print(row['instance_id']+': '+effect)
   for key in ('mcp','tunnel'): print('  '+key+': '+o[key]['binary']+' -> '+c[key]['binary'])
   for error in row.get('errors',[]): print('  Blocker: '+error)
@@ -634,15 +634,13 @@ except (ValueError,KeyError,TypeError,OSError):
 PYUPGRADE
 }
 
-setup_full_upgrade_task() {
+setup_migrate_instances() {
   local manager release preview fingerprint confirmation result
   if $pending; then printf 'Blocked: recover the interrupted operation in Maintenance first.\n'; return 0; fi
   if [[ "$ownership" != standalone_distribution && "$ownership" != recognized_existing ]]; then
     printf 'Blocked: install or verify the manager first.\n'; return 0
   fi
-  printf '\nUpgrade manager and all instances\n\nStage 1 updates the manager. Stage 2 separately reviews and refreshes all instance runtimes, even when the release is already current.\nInstances are processed one at a time; running instances restart, stopped instances stay stopped, and absent instances stay absent. A failure stops the operation for recovery and resume.\n'
-  setup_install_task all
-  if ! $install_ready || $SETUP_EXIT; then return 0; fi
+  printf 'Migrate instances to the installed distribution, one at a time. Current instances are skipped.\n'
   release=$(json_value current <<<"$status")
   [[ "$release" =~ ^dist-[0-9a-f]{40}$ ]] || { printf 'Blocked: the installed target release could not be verified.\n'; return 0; }
   manager="$PREFIX/lib/workspace-mcp-manager/releases/$release/bin/workspace-mcp-manager"
@@ -656,11 +654,16 @@ setup_full_upgrade_task() {
   if ! python3 -c 'import json,pathlib,sys; p=json.load(open(sys.argv[1])); expected=[pathlib.Path(v).resolve() for v in sys.argv[2:]]; observed=[pathlib.Path(p[k]).resolve() for k in ("account_home","prefix","target_root")]; assert expected==observed and p.get("ok") is True and all(r.get("valid") for r in p["instances"])' "$preview" "$ACCOUNT_HOME" "$PREFIX" "$PREFIX/lib/workspace-mcp-manager/releases/$release" 2>/dev/null; then
     rm -f -- "$preview"; printf 'Blocked: instance preview does not match the selected account, target, or readiness requirements. Instance runtimes were not changed.\n'; return 0
   fi
+  if ! python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); sys.exit(p.get("schema_version")!=3)' "$preview"; then
+    rm -f -- "$preview"
+    printf 'Install the unified manager distribution first.\n'
+    return 0
+  fi
   setup_instance_upgrade_preview "$preview"
   printf 'Type UPGRADE to confirm all instance runtime changes (blank cancels): '
   if ! setup_read confirmation; then confirmation=''; fi
   if [[ "$confirmation" != UPGRADE ]]; then
-    rm -f -- "$preview"; printf 'Cancelled: the manager stage is complete; instance runtimes were not changed.\n'; return 0
+    rm -f -- "$preview"; printf 'Cancelled. Instance runtimes were not changed.\n'; return 0
   fi
   fingerprint=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fingerprint"])' "$preview")
   printf 'Refreshing instances sequentially…\n'
@@ -668,9 +671,7 @@ setup_full_upgrade_task() {
     setup_result <<<"$result"
     rm -f -- "$preview"
     setup_inspect
-    if ! $pending; then
-      if $CONFIGURE; then setup_open_manager; else setup_next_steps; fi
-    fi
+    if ! $pending; then printf "Check instance health before removing obsolete releases.\n"; fi
   else
     setup_result <<<"$result" || printf '%s\n' "$result"
     rm -f -- "$preview"
@@ -690,101 +691,39 @@ setup_resume_instance_upgrade() {
   else setup_result <<<"$result" || printf '%s\n' "$result"; printf 'Resume did not complete. Review the failed and remaining instances before retrying.\n'; fi
 }
 
-setup_prepare_component_uninstall() {
-  # The selected uninstall action migrates an older immutable bundle first.
-  # The existing installer owns the transaction and retains all instance data.
-  local manifest="$PREFIX/lib/workspace-mcp-manager/current/install.json"
-  local profile result
-  profile=$(python3 - "$manifest" <<'PYPROFILE'
-import json, pathlib, sys
-path=pathlib.Path(sys.argv[1])
-try:
-    version=json.loads(path.read_text(encoding='utf-8'))['schema_version']
-except (OSError, KeyError, ValueError, TypeError):
-    version='unknown'
-print(version)
-PYPROFILE
-  )
-  case "$profile" in
-    4) return 0 ;;
-    3)
-      printf 'Migrating bundled manager to manager-only distribution (preserving TUI and instances)...\n'
-      if result=$(bash "$self" "${remote_args[@]}"); then
-        setup_result <<<"$result" || return 1
-      else
-        setup_result <<<"$result" || true
-        printf 'Manager migration failed; existing installation was retained.\n'
-        return 1
-      fi
-      setup_inspect
-      if [[ "$ownership" != standalone_distribution ]]; then
-        printf 'Manager installation cannot be verified after migration.\n'
-        return 1
-      fi
-      python3 - "$PREFIX/lib/workspace-mcp-manager/current/install.json" <<'PYVERIFIED'
-import json, sys
-try:
-    with open(sys.argv[1], encoding='utf-8') as stream:
-        data=json.load(stream)
-    assert data['schema_version']==4 and data['distribution_profile']=='manager-only'
-except (OSError, KeyError, ValueError, AssertionError):
-    raise SystemExit('Migration did not produce a valid manager-only distribution')
-PYVERIFIED
-      ;;
-    *) printf 'No verified bundled manager installation requires conversion.\n' ;;
-  esac
-}
-
-setup_uninstall_component_task() {
-  local component=$1 action preview result confirmation expected
-  if $pending; then printf 'Blocked: recover interrupted work first.\n'; return 0; fi
-  if [[ -z "$backend" || "$ownership" != standalone_distribution ]]; then
-    printf 'Blocked: a verified manager installation is required.\n'; return 0
+setup_prune_task() {
+  local preview result confirmation
+  if $pending || [[ -z "$backend" || "$ownership" != standalone_distribution ]]; then
+    printf 'Complete installation and recovery before cleanup.\n'
+    return 0
   fi
-  action="uninstall-$component"
-  case "$component" in
-    mcp) expected=UNINSTALL-MCP ;;
-    tunnel) expected=UNINSTALL-TUNNEL ;;
-    *) printf 'Unsupported component.\n'; return 2 ;;
-  esac
-  setup_prepare_component_uninstall || return 0
   preview=$(mktemp)
-  if ! bash "$backend" --maintenance-preview "$action" --account-home "$ACCOUNT_HOME" --prefix "$PREFIX" >"$preview"; then
+  if ! bash "$backend" --maintenance-preview prune --account-home "$ACCOUNT_HOME" --prefix "$PREFIX" >"$preview"; then
     setup_result <"$preview" || cat -- "$preview"
     rm -f -- "$preview"
-    printf 'Component uninstall could not inspect the current installation. No program files were deleted.\n'
     return 0
   fi
-
-  printf '\nUninstalling bootstrap-bundled %s\n' "$component"
-  python3 - "$preview" <<'PYCOMPONENT'
-import json,sys
+  if ! python3 - "$preview" <<'PYPRUNE'
+import json, sys
 p=json.load(open(sys.argv[1]))
-print('Removing a historical immutable release removes BOTH its bundled MCP and Tunnel Client.')
-print('Rollback to a removed release will no longer be possible.')
-print('Active TUI, manually installed runtimes, declarations, and referenced releases remain.')
-for release in p.get('candidates',[]):
- print('  Delete unused historical release: '+release)
-for release,reasons in p.get('protected',{}).items():
- print('  Preserve referenced release: '+release+' ('+', '.join(reasons)+')')
-PYCOMPONENT
-  if ! python3 - "$preview" <<'PYCOUNT'
-import json,sys
-p=json.load(open(sys.argv[1]))
-raise SystemExit(not bool(p.get('candidates')))
-PYCOUNT
+items=p.get('candidates', []) + p.get('managed_mcp', [])
+for name in items:
+    print('Remove ' + name)
+raise SystemExit(not items)
+PYPRUNE
   then
     rm -f -- "$preview"
-    printf 'No unused bootstrap-bundled %s releases to remove.\n' "$component"
+    printf 'No obsolete distributions to remove.\n'
     return 0
   fi
-  printf 'Uninstalling unused historical bundled releases...\n'
-  if result=$(bash "$backend" --maintenance-apply --confirmation "$expected" --account-home "$ACCOUNT_HOME" --prefix "$PREFIX" <"$preview"); then
-    setup_result <<<"$result"
-    setup_inspect
-  else
-    setup_result <<<"$result" || printf '%s\n' "$result"
-    printf 'Review Installation details. The active TUI is retained.\n'
+  printf 'These releases will no longer be available for rollback. Type PRUNE to remove them (blank cancels) '
+  if setup_read confirmation && [[ "$confirmation" == PRUNE ]]; then
+    if result=$(bash "$backend" --maintenance-apply --confirmation PRUNE --account-home "$ACCOUNT_HOME" --prefix "$PREFIX" <"$preview"); then
+      setup_result <<<"$result"
+      setup_inspect
+    else
+      setup_result <<<"$result" || printf '%s\n' "$result"
+    fi
   fi
   rm -f -- "$preview"
 }
@@ -995,8 +934,8 @@ setup_menu() {
     case "$choice" in
       0|'') return 0 ;;
       1) setup_maintenance_task 3 ;;
-      2) setup_uninstall_component_task mcp ;;
-      3) setup_uninstall_component_task tunnel ;;
+      2) setup_migrate_instances ;;
+      3) setup_prune_task ;;
       4) setup_install_task ;;
       5) setup_open_manager ;;
       6) setup_maintenance_task ;;
