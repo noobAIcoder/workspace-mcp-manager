@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 from .errors import ErrorCode, ManagerError
 from .maintenance import Maintenance, MaintenanceError, atomic_json, read_json
@@ -101,10 +102,10 @@ def _patch(site, run):
         csv.writer(stream).writerows(rows)
 
 
-def _provision(dest, uv, wheelhouse):
+def _provision(dest, uv, wheelhouse, scratch):
     # Use the host interpreter. A venv tied to a prunable Manager release
     # would stop working after a later Manager upgrade.
-    env = {"HOME": str(dest), "PATH": "/usr/bin:/bin", "GIT_CEILING_DIRECTORIES": str(dest),
+    env = {"HOME": scratch, "TMPDIR": scratch, "PATH": "/usr/bin:/bin", "GIT_CEILING_DIRECTORIES": str(dest),
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
            "UV_PYTHON_DOWNLOADS": "never", "UV_NO_CONFIG": "1", "UV_NO_CACHE": "1"}
     def run(argv, **kw):
@@ -206,7 +207,8 @@ def install(paths, *, uv=None, wheelhouse=None):
                     uv = release / "tools/uv/uv" if release else "uv"
                 dest.mkdir(mode=0o700)
                 try:
-                    files = _provision(dest, uv, wheelhouse)
+                    with tempfile.TemporaryDirectory(dir=directory, prefix=".install-") as scratch:
+                        files = _provision(dest, uv, wheelhouse, scratch)
                     atomic_json(dest / RECEIPT, {"owner": "workspace-mcp-manager", "version": VERSION,
                                 "patch_revision": revision, "files": files or {},
                                 "executable_sha256": hashlib.sha256((dest / EXE).read_bytes()).hexdigest()})

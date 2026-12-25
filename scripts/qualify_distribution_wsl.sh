@@ -90,18 +90,34 @@ done
   || fail "setup maintenance anchor mismatch"
 printf '0\n' | "$PREFIX/bin/workspace-mcp-manager-setup" --interactive \
   >"$TMP_ROOT/setup-menu.txt" || fail "offline setup menu exit failed"
-grep -q '7. Install and configure everything' "$TMP_ROOT/setup-menu.txt" || fail "setup menu actions missing"
+grep -Fq '7. Installation details' "$TMP_ROOT/setup-menu.txt" || fail "setup menu actions missing"
 
 [ "$($RELEASE/runtimes/python/bin/python3 --version)" = "Python 3.12.13" ] || fail "distribution Python mismatch"
 UV_IDENTITY=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["components"]["uv"]["expected_observable_identity"])' "$RELEASE/distribution/install-versions.lock")
 [ "$($RELEASE/tools/uv/uv --version)" = "$UV_IDENTITY" ] || fail "distribution uv mismatch"
-[ "$($RELEASE/runtimes/tunnel-client/tunnel-client --version)" = \
-  "0.0.15+a390c168ff1b2d14e73a95991c186c6aba3ff5a0 (git sha: a390c168ff1b2d14e73a95991c186c6aba3ff5a0)" ] \
-  || fail "distribution tunnel-client mismatch"
-CODING_VERSION="$(CODING_SITE="$RELEASE/runtimes/coding-tools-mcp/site-packages" \
-  "$RELEASE/runtimes/python/bin/python3" -B -I -S -c \
-  'import importlib.metadata,os,sys; sys.path.insert(0,os.environ["CODING_SITE"]); print(importlib.metadata.version("coding-tools-mcp"))')"
-[ "$CODING_VERSION" = "0.5.0" ] || fail "distribution coding-tools-mcp mismatch"
+[ ! -e "$RELEASE/runtimes/tunnel-client" ] || fail "unexpected bundled tunnel"
+[ ! -e "$RELEASE/runtimes/coding-tools-mcp" ] || fail "unexpected bundled MCP"
+# Keep the test entirely inside the disposable account. The public host worker
+# would instead use the logged-in account, whose services must remain untouched.
+"$RELEASE/runtimes/python/bin/python3" -IB - "$RELEASE" "$ISO_HOME" <<'PYMCP'
+from pathlib import Path
+import sys
+release, home = map(Path, sys.argv[1:])
+sys.path.insert(0, str(release / "manager/src"))
+from workspace_mcp_manager.managed_mcp import install
+from workspace_mcp_manager.paths import ManagerPaths
+from workspace_mcp_manager.distribution_runtime import runtime_defaults
+
+config = home / ".config/workspace-mcp-manager"
+paths = ManagerPaths(home, config, config / "instances", home / ".local/state/workspace-mcp-manager",
+                     home / ".config/systemd/user", config / "tunnel-profiles",
+                     home / ".local/bin/workspace-mcp-manager")
+first = install(paths)
+assert first["changed"] and Path(first["binary"]).is_relative_to(home)
+assert runtime_defaults(paths).coding_tools_mcp == Path(first["binary"])
+assert not install(paths)["changed"]
+assert not list(paths.registry_dir.glob("*.json"))
+PYMCP
 
 tree_digest() {
   tar -C "$ISO_HOME" --sort=name --format=gnu -cf - \
@@ -166,4 +182,5 @@ printf 'DISTRIBUTION_DEPENDENCY_INTEGRITY=PASS\n'
 printf 'DISTRIBUTION_RECEIPT=PASS\n'
 printf 'DISTRIBUTION_ACQUISITION_PROVENANCE=PASS\n'
 printf 'DISTRIBUTION_LOCAL_UPGRADE_NOOP=PASS\n'
+printf 'DISTRIBUTION_MANAGED_MCP=PASS\n'
 printf 'DISTRIBUTION_HOST_QUALIFICATION=PASS\n'

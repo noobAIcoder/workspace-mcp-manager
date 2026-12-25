@@ -1,5 +1,4 @@
 """Offline lifecycle tests. The wheel integration test uses a local mirror."""
-import json
 import os
 from pathlib import Path
 import shutil
@@ -88,6 +87,22 @@ class ManagedMcpTests(unittest.TestCase):
             m.install(self.paths)
             self.assertTrue(self.manual.is_file())
             self.assertTrue((root / ('9' * 64)).is_symlink())
+
+    def test_uv_uses_private_temporary_directory_and_leaves_no_partial_build(self):
+        from workspace_mcp_manager import managed_mcp as m
+        observed = []
+        def fail(argv, *, env, **options):
+            temp = Path(env['TMPDIR'])
+            self.assertTrue(temp.is_relative_to(m.root(self.home)))
+            self.assertEqual(temp.stat().st_mode & 0o777, 0o700)
+            observed.append(temp)
+            raise OSError("simulated download failure")
+        with patch.object(subprocess, 'run', side_effect=fail), self.assertRaises(ManagerError):
+            m.install(self.paths, uv=Path('/unused'))
+        self.assertEqual(len(observed), 1)
+        self.assertFalse(observed[0].exists())
+        self.assertEqual(list(m.root(self.home).iterdir()), [])
+        self.assertEqual(runtime_defaults(self.paths).coding_tools_mcp, self.manual)
 
     @unittest.skipUnless(os.environ.get('WMM_WHEELHOUSE'), 'requires the two locked wheels')
     def test_real_wheel_and_venv(self):

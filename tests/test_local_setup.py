@@ -23,6 +23,9 @@ class LocalSetupTests(unittest.TestCase):
                 identities.append(subprocess.check_output(['python3', str(ROOT / 'scripts/source_snapshot.py'), str(ROOT), str(target)]))
                 self.assertEqual(subprocess.check_output(['git', '-C', str(target), 'status', '--porcelain']), b'')
                 self.assertEqual((target / 'src/workspace_mcp_manager/guided_setup.py').read_bytes(), (ROOT / 'src/workspace_mcp_manager/guided_setup.py').read_bytes())
+                for name in ('diagnostics', 'landlock', 'retention'):
+                    relative = f'src/workspace_mcp_manager/patches/{name}.patch'
+                    self.assertEqual((target / relative).read_bytes(), (ROOT / relative).read_bytes())
             self.assertEqual(identities[0], identities[1])
             self.assertEqual(before, subprocess.check_output(['git', 'status', '--porcelain=v1', '--untracked-files=all'], cwd=ROOT))
 

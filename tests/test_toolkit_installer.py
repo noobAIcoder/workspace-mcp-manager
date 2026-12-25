@@ -45,7 +45,9 @@ class ToolkitInstallerAuthorityTests(unittest.TestCase):
         self.assertIn('"$stage/runtimes/python/bin/python3"', text)
         self.assertIn('"$stage/tools/uv/uv"', text)
         self.assertIn("--require-hashes", text)
-        self.assertIn("--no-index", text)
+        self.assertIn("--only-binary=:all:", text)
+        self.assertIn('"$stage/manager/requirements-coding-tools.lock"', text)
+        self.assertNotIn('-r "$stage/manager/requirements-coding-tools.lock"', text)
 
 
 if __name__ == "__main__":

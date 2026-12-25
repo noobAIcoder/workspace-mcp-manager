@@ -180,7 +180,9 @@ class DistributionQualificationScriptTests(unittest.TestCase):
         self.assertIn("DISTRIBUTION_REINSTALL_NOOP=PASS", text)
         self.assertIn("DISTRIBUTION_CHECK_READ_ONLY=PASS", text)
         self.assertIn("DISTRIBUTION_ACQUISITION_PROVENANCE=PASS", text)
-        self.assertIn("DISTRIBUTION_WSL_QUALIFICATION=PASS", text)
+        self.assertIn("DISTRIBUTION_MANAGED_MCP=PASS", text)
+        self.assertIn("DISTRIBUTION_HOST_QUALIFICATION=PASS", text)
+        self.assertNotIn('CODING_SITE="$RELEASE/runtimes/coding-tools-mcp', text)
 
 
 class P16QualificationScriptTests(unittest.TestCase):
