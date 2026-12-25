@@ -152,13 +152,16 @@ def retire_unused(paths, maintenance):
     registry = InstanceRegistry(paths.registry_dir)
     with maintenance.quiescent_instances([item.instance_id.value for item in registry.list()]):
         instances = {item.instance_id.value: item.to_dict() for item in registry.list()}
+        # Verify ownership before the scanner can probe a candidate executable.
+        for folder in older:
+            _verify_files(folder, _receipt(folder))
         refs = maintenance.runtime_references(instances, [str(p) for p in older], require_complete=True)
         retained = []
         for folder in older:
-            _verify_files(folder, _receipt(folder))
             if any(str(folder) in value for value in refs.values()):
                 retained.append(str(folder))
             else:
+                _verify_files(folder, _receipt(folder))
                 shutil.rmtree(folder)
         return retained
 

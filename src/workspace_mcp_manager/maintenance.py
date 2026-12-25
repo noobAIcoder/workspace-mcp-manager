@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
+import errno
 import fcntl
 import time
 import hashlib
@@ -30,6 +31,35 @@ RELEASE = re.compile(r'dist-[0-9a-f]{40}\Z')
 
 class MaintenanceError(RuntimeError):
     pass
+
+
+def _busy_executable(root):
+    """Check a verified retirement candidate when Linux hides an exe link."""
+    def fail(exc):
+        raise exc
+
+    try:
+        if root.resolve(strict=True) != root or not root.is_dir():
+            raise MaintenanceError('unsafe runtime candidate')
+        # A running Linux executable refuses a write-open with ETXTBSY.
+        # Never create, truncate, write, change permissions or follow links.
+        flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        for _, _, files, directory in os.fwalk(root, onerror=fail):
+            for name in files:
+                mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
+                if not stat.S_ISREG(mode) or not mode & 0o111:
+                    continue
+                try:
+                    fd = os.open(name, flags, dir_fd=directory)
+                except OSError as exc:
+                    if exc.errno == errno.ETXTBSY:
+                        return True
+                    raise
+                os.close(fd)
+    except OSError as exc:
+        code = errno.errorcode.get(exc.errno, 'OS error')
+        raise MaintenanceError(f'cannot verify executable use in {root.name} ({code})') from exc
+    return False
 
 
 def digest(value):
@@ -437,26 +467,43 @@ class Maintenance:
         proc = Path('/proc')
         if require_complete and not proc.is_dir():
             raise MaintenanceError('process inspection unavailable')
+        hidden_exe = False
         if proc.is_dir():
             for process in proc.iterdir():
                 if not process.name.isdigit():
                     continue
+                field = 'owner'
                 try:
                     if process.stat().st_uid != os.getuid():
                         continue
-                    argv = (process / 'cmdline').read_bytes().decode('utf-8', errors='replace')
-                    if require_complete and argv:
-                        argv += '\0' + os.readlink(process / 'exe')
-                except (FileNotFoundError, ProcessLookupError):
-                    # The task exited between enumeration and observation.
-                    continue
-                except (OSError, UnicodeError) as exc:
+                    field = 'cmdline'
+                    argv = (process / field).read_bytes().decode('utf-8', errors='replace')
                     if require_complete:
-                        raise MaintenanceError('could not check process references') from exc
+                        field = 'exe'
+                        try:
+                            argv += '\0' + os.readlink(process / field)
+                        except PermissionError:
+                            # A protected process can still have a readable cmdline.
+                            # Check actual candidate binaries once after the scan.
+                            hidden_exe = True
+                        except (FileNotFoundError, ProcessLookupError):
+                            pass  # Keep any reference already observed in cmdline.
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                except OSError as exc:
+                    if require_complete:
+                        code = errno.errorcode.get(exc.errno, 'OS error')
+                        raise MaintenanceError(f'cannot inspect process {process.name} {field} ({code})') from exc
                     continue
                 matches = [root for root in roots if root in argv]
                 if matches:
                     sources['process:' + process.name] = ','.join(matches)
+        if hidden_exe:
+            for root in roots:
+                if any(root in value for value in sources.values()):
+                    continue
+                if _busy_executable(Path(root)):
+                    sources['running executable:' + Path(root).name] = root
         return sources
 
     def preview_prune(self):

@@ -134,6 +134,17 @@ class ManagedMcpTests(unittest.TestCase):
             self.assertTrue(previous.is_file())
             self.assertTrue(Path(result['binary']).is_file())
 
+    def test_unowned_build_is_never_probed(self):
+        from workspace_mcp_manager import managed_mcp as m
+        with patch.object(m, '_provision', side_effect=self.provision):
+            m.install(self.paths)
+            unowned = m.root(self.home) / ('7' * 64)
+            unowned.mkdir()
+            with patch.object(Maintenance, 'runtime_references') as inspect:
+                self.assertIn('cleanup_deferred', m.install(self.paths))
+                inspect.assert_not_called()
+            self.assertTrue(unowned.exists())
+
     def test_unreadable_same_account_process_blocks_cleanup(self):
         from workspace_mcp_manager.maintenance import MaintenanceError
         service = Maintenance(self.home, self.home / '.local')
@@ -142,7 +153,7 @@ class ManagedMcpTests(unittest.TestCase):
         with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')), \
                 patch.object(Path, 'iterdir', return_value=iter([process])), \
                 patch.object(Path, 'read_bytes', side_effect=PermissionError('cmdline')), \
-                self.assertRaises(MaintenanceError):
+                self.assertRaisesRegex(MaintenanceError, 'process 321 cmdline'):
             service.runtime_references({}, ['/managed/old'], require_complete=True)
 
     @unittest.skipUnless(os.environ.get('WMM_WHEELHOUSE'), 'requires the two locked wheels')

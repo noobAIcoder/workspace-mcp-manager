@@ -70,3 +70,24 @@ and apply. Preserve argument matches even on process exit. Verify that
 unknown errors block deletion and diagnostics identify the failing check
 without printing command lines. Exercise the real Linux busy-file check,
 a disposable installation and cleanup through the existing installer.
+
+### Result
+
+The WSL check confirmed eight declarations on 7065e61 and three EACCES
+results for executable links after readable command lines. A Linux child
+with dumpability disabled reproduced the old error. The scanner now keeps
+observed arguments when a link disappears and checks only verified
+retirement candidates when Linux hides an executable link. The kernel
+returns ETXTBSY on a write-open of a running executable. The probe closes
+successful opens immediately without writing, creating or truncating files.
+It does not follow symlinks. An unreadable argument list, failed candidate
+check or observed reference still blocks removal.
+
+A disposable two-release installer test reproduced the old failure with
+a live protected process, obtained a new review and blocked apply when
+a new reference appeared. After the reference exited, only the old release
+was removed. The active selector, manifest and receipt were unchanged.
+The Linux maintenance and migration run passed 118 tests including real
+locked wheels. The Ubuntu ARM64 regression run passed 186 with two skips.
+Live WSL removal remains an operator step. Both review and apply can run
+through scripts/install.sh from the same fixed checkout, without activation.

@@ -227,6 +227,20 @@ class MaintenanceTests(unittest.TestCase):
                 self.service.preview('prune')
             self.assertNotIn('private-argument', str(caught.exception))
 
+    def test_unverifiable_retired_binary_blocks_prune(self):
+        self.unified()
+        original = os.open
+
+        def deny_probe(name, flags, *args, **kwargs):
+            if name == 'workspace-mcp-manager' and flags & os.O_WRONLY:
+                raise PermissionError(errno.EACCES, 'protected')
+            return original(name, flags, *args, **kwargs)
+
+        with self.process_fixture(), mock.patch('os.open', deny_probe):
+            with self.assertRaisesRegex(MaintenanceError, 'cannot verify executable use.*EACCES'):
+                self.service.preview('prune')
+        self.assertTrue(self.b.exists())
+
     def test_protected_process_never_follows_external_executable_links(self):
         link = self.b / 'external'
         link.symlink_to(shutil.which('sleep'))
