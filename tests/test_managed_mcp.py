@@ -117,6 +117,17 @@ class ManagedMcpTests(unittest.TestCase):
             self.assertTrue(previous.is_file())
             self.assertTrue(Path(result['binary']).is_file())
 
+    def test_unreadable_same_account_process_blocks_cleanup(self):
+        from workspace_mcp_manager.maintenance import MaintenanceError
+        service = Maintenance(self.home, self.home / '.local')
+        process = self.home / '321'
+        process.mkdir()
+        with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')), \
+                patch.object(Path, 'iterdir', return_value=iter([process])), \
+                patch.object(Path, 'read_bytes', side_effect=PermissionError('cmdline')), \
+                self.assertRaises(MaintenanceError):
+            service.runtime_references({}, ['/managed/old'], require_complete=True)
+
     @unittest.skipUnless(os.environ.get('WMM_WHEELHOUSE'), 'requires the two locked wheels')
     def test_mismatched_patch_does_not_switch_default(self):
         from workspace_mcp_manager import managed_mcp as m

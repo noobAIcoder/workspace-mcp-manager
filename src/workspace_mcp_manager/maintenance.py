@@ -391,7 +391,7 @@ class Maintenance:
                  if item['id'] != status['current']]
         return self.runtime_references(status['instances'], roots)
 
-    def runtime_references(self, instances, roots):
+    def runtime_references(self, instances, roots, *, require_complete=False):
         sources = {}
         for instance_id, declaration in instances.items():
             sources['instance:' + instance_id] = json.dumps(declaration, sort_keys=True)
@@ -432,6 +432,8 @@ class Maintenance:
         # Also protect a historical release used by a direct (non-systemd)
         # process. Only record matching paths, never full process arguments.
         proc = Path('/proc')
+        if require_complete and not proc.is_dir():
+            raise MaintenanceError('process inspection unavailable')
         if proc.is_dir():
             for process in proc.iterdir():
                 if not process.name.isdigit():
@@ -440,7 +442,12 @@ class Maintenance:
                     if process.stat().st_uid != os.getuid():
                         continue
                     argv = (process / 'cmdline').read_bytes().decode('utf-8', errors='replace')
-                except (OSError, UnicodeError):
+                except (FileNotFoundError, ProcessLookupError):
+                    # The task exited between enumeration and observation.
+                    continue
+                except (OSError, UnicodeError) as exc:
+                    if require_complete:
+                        raise MaintenanceError('could not check process references') from exc
                     continue
                 matches = [root for root in roots if root in argv]
                 if matches:

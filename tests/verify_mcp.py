@@ -11,7 +11,7 @@ from coding_tools_mcp.tool_results import render_tool_text
 
 
 POSTGRES = r"""
-import os, pathlib, signal, subprocess, tempfile, time
+import os, signal, subprocess, tempfile, time
 from pathlib import Path
 
 # Own all paths and the postmaster process. Never use a default database endpoint.
