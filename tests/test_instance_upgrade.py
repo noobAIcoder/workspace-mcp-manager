@@ -12,7 +12,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 
 from tests.helpers import sample_instance, sample_v2_instance
-from tests.test_setup_maintenance import manager_only_release, release
+from tests.test_setup_maintenance import add_bundled_runtimes, manager_only_release, release
 from workspace_mcp_manager.domain import DesiredInstance
 from workspace_mcp_manager.distribution_runtime import RuntimeDefaults
 from workspace_mcp_manager.errors import ManagerError
@@ -113,6 +113,53 @@ class InstanceUpgradeTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         return self.service.preview(mcp=True, selected=list(ids))
+
+    def unified(self):
+        add_bundled_runtimes(self.target)
+        path = self.target / 'install.json'
+        data = json.loads(path.read_text())
+        data['components']['coding_tools_mcp']['patch_revision'] = 'c' * 64
+        path.write_text(json.dumps(data))
+
+    def test_unified_eight_serial_repeat_and_recovery(self):
+        self.unified()
+        for index in range(5):
+            raw = deepcopy(self.originals['one'])
+            raw['instance_id'] = f'other-{index}'
+            raw['mcp']['port'] += index + 3
+            raw['tunnel']['health_port'] += index + 3
+            self.registry.create(DesiredInstance.from_dict(raw))
+            self.originals[raw['instance_id']] = raw
+        self.crash_after_apply = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_upgrade()
+        self.assertTrue(self.service.recover()['ok'])
+        self.assertEqual(len(self.calls), 7)
+        self.assertEqual(len(set(self.calls)), 7)
+        for iid, original in self.originals.items():
+            expected = deepcopy(original)
+            expected['mcp']['binary'] = str(self.target / 'runtimes/coding-tools-mcp/bin/coding-tools-mcp')
+            expected['tunnel']['binary'] = str(self.target / 'runtimes/tunnel-client/tunnel-client')
+            self.assertEqual(self.registry.get(iid).to_dict(), expected)
+        self.assertFalse(self.run_upgrade()['changed'])
+        self.assertEqual(len(self.calls), 7)
+
+    def test_unified_rejects_drift_and_restores_both_paths(self):
+        self.unified()
+        with mock.patch.object(self.projection, 'preview', side_effect=lambda d: dict(
+                self.project(d), proposed_plan={'valid': True, 'operations': [
+                    {'resource_id': 'profile', 'operation': 'UPDATE'}]})):
+            self.assertFalse(self.service.preview()['ok'])
+        def fail_once(iid, **kwargs):
+            if self.registry.get(iid).tunnel.binary != self.originals[iid]['tunnel']['binary']:
+                raise RuntimeError('failed after switch')
+            return self.apply_instance(iid, **kwargs)
+        self.worker.apply.side_effect = fail_once
+        result = self.run_upgrade()
+        self.assertTrue(result['rolled_back'])
+        self.assertEqual(self.calls, [('one', True)])
+        for iid, original in self.originals.items():
+            self.assertEqual(self.registry.get(iid).to_dict(), original)
 
     def test_selected_mcp_only_refresh_skips_current_and_keeps_tunnel(self):
         preview = self.mcp_preview('one', 'two')

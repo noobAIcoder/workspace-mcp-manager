@@ -127,6 +127,28 @@ class MaintenanceTests(unittest.TestCase):
         self.addCleanup(self.removal.stop)
         self.addCleanup(self.units.stop)
 
+    def test_prune_checks_references_and_removes_only_verified_obsolete_releases(self):
+        add_bundled_runtimes(self.a)
+        path = self.a / 'install.json'
+        data = json.loads(path.read_text())
+        data['components']['coding_tools_mcp']['patch_revision'] = 'd' * 64
+        path.write_text(json.dumps(data))
+        other = manager_only_release(self.root, 'c')
+        manual = self.prefix / 'bin/tunnel-client'
+        manual.write_text('external')
+        self.service.write_receipt(self.a)
+        with mock.patch.object(self.service, 'runtime_references', return_value={}) as refs:
+            review = self.service.preview('prune')
+            self.assertEqual(set(review['candidates']), {self.b.name, other.name})
+            refs.return_value = {'process:10': str(self.b)}
+            with self.assertRaises(MaintenanceError):
+                self.service.apply(review, 'PRUNE')
+            self.assertTrue(self.b.is_dir() and other.is_dir())
+            refs.return_value = {}
+            self.assertTrue(self.service.apply(review, 'PRUNE')['ok'])
+            self.assertEqual(list(self.a.parent.iterdir()), [self.a])
+            self.assertEqual(manual.read_text(), 'external')
+
     def test_manager_only_release_coexists_with_historical_bundles(self):
         candidate = manager_only_release(self.root, 'c')
         validated = validate_release(candidate)

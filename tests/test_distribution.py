@@ -109,6 +109,7 @@ Metadata-Version: 2.1
 Name: coding-tools-mcp
 Version: 0.5.0
 EOF
+  printf 'fixture_0.py,,\nfixture_1.py,,\nfixture_2.py,,\n' > "$target/coding_tools_mcp-0.5.0.dist-info/RECORD"
   exit 0
 fi
 printf 'fake uv: unknown target: %s\n' "$target" >&2
@@ -257,10 +258,17 @@ class DistributionFixture:
                 },
             },
         }
-        # New manager installations lock only their own dependencies.
-        # Keep the historical fixture artifacts available to test that the
-        # installer never downloads or requires either external runtime.
-        lock["components"] = {name: lock["components"][name] for name in ("python", "uv")}
+        # Exercise the production patcher with small deterministic patch fixtures.
+        package = self.repo / "src/workspace_mcp_manager"
+        outputs = {}
+        for i, patch in enumerate(sorted((package / "patches").glob("*.patch"))):
+            name = f"fixture_{i}.py"
+            patch.write_text(f"--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+# {i}\n")
+            outputs[name] = hashlib.sha256(f"# {i}\n".encode()).hexdigest()
+        with (package / "managed_mcp.py").open("a") as module:
+            module.write(f"\nOUTPUTS = {outputs!r}\n")
+        (self.repo / "tests").mkdir()
+        shutil.copy2(ROOT / "tests/verify_mcp.py", self.repo / "tests")
         (self.repo / "install-versions.lock").write_text(
             json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
@@ -407,11 +415,11 @@ class DistributionInputTests(unittest.TestCase):
             staged = json.loads((fixture.prefix / "lib/workspace-mcp-manager/current/distribution/install-versions.lock").read_text())
             self.assertEqual(staged['architecture'], 'aarch64')
 
-    def test_manager_only_locks_pin_no_external_runtime_versions(self) -> None:
+    def test_platform_locks_pin_all_components(self) -> None:
         for name in ("install-versions.lock", "install-versions.aarch64.lock"):
             with self.subTest(name=name):
                 lock = json.loads((ROOT / name).read_text(encoding="utf-8"))
-                self.assertEqual(set(lock["components"]), {"python", "uv"})
+                self.assertEqual(set(lock["components"]), {"python", "uv", "coding_tools_mcp", "tunnel_client"})
 
     def test_repository_runtime_lock_is_consistent(self) -> None:
         script = INSTALLER.read_text()
@@ -424,17 +432,17 @@ class DistributionInputTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_manager_only_installer_does_not_use_external_runtime_artifacts(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            fixture = DistributionFixture(Path(directory))
-            fixture.coding_wheel.unlink()
-            fixture.pyjwt_wheel.unlink()
-            fixture.tunnel_archive.unlink()
-            result = fixture.run()
-            self.assertEqual(result.returncode, 0, result.stderr)
-            release = fixture.prefix / f"lib/workspace-mcp-manager/releases/dist-{A_COMMIT}"
-            self.assertFalse((release / "runtimes/coding-tools-mcp").exists())
-            self.assertFalse((release / "runtimes/tunnel-client").exists())
+    def test_missing_runtime_or_incompatible_patch_blocks_activation(self) -> None:
+        for name in ("coding_wheel", "tunnel_archive", "patch"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                fixture = DistributionFixture(Path(directory))
+                if name == "patch":
+                    patch = fixture.repo / "src/workspace_mcp_manager/patches/landlock.patch"
+                    patch.write_text(patch.read_text().replace("+# ", "+# changed "))
+                else:
+                    getattr(fixture, name).unlink()
+                self.assertNotEqual(fixture.run().returncode, 0)
+                self.assertFalse((fixture.prefix / "lib/workspace-mcp-manager/current").is_symlink())
 
     def test_valid_strict_lock_is_accepted_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -490,12 +498,10 @@ class DistributionInputTests(unittest.TestCase):
             lock.write_text(json.dumps(data), encoding="utf-8")
             self.assertEqual(fixture.run("--check").returncode, 2)
 
-            # External runtime package locks are not part of a manager-only
-            # distribution. A changed legacy lock must not block installation.
             fixture = DistributionFixture(Path(directory) / "second")
             dep_lock = fixture.repo / "requirements-coding-tools.lock"
             dep_lock.write_text(dep_lock.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
-            self.assertEqual(fixture.run("--check").returncode, 0)
+            self.assertEqual(fixture.run("--check").returncode, 2)
 
 
 class DistributionTransactionTests(unittest.TestCase):
@@ -552,11 +558,13 @@ class DistributionTransactionTests(unittest.TestCase):
             ):
                 self.assertTrue((release / relative).exists(), relative)
             data = json.loads((release / "install.json").read_text(encoding="utf-8"))
-            self.assertEqual(data["schema_version"], 4)
-            self.assertEqual(data["distribution_profile"], "manager-only")
-            self.assertEqual(set(data["components"]), {"python", "uv"})
-            self.assertFalse((release / "runtimes/coding-tools-mcp").exists())
-            self.assertFalse((release / "runtimes/tunnel-client").exists())
+            self.assertEqual(data["schema_version"], 3)
+            self.assertRegex(data["components"]["coding_tools_mcp"]["patch_revision"], "^[a-f0-9]{64}$")
+            self.assertEqual(set(data["components"]), {"python", "uv", "coding_tools_mcp", "tunnel_client"})
+            for binary in ("coding-tools-mcp/bin/coding-tools-mcp", "tunnel-client/tunnel-client", "tunnel-client/cloudflared"):
+                self.assertTrue(os.access(release / "runtimes" / binary, os.X_OK))
+            self.assertTrue((release / "runtimes/coding-tools-mcp/site-packages/fixture_0.py").exists())
+            self.assertTrue((release / "distribution/verify_mcp.py").exists())
             receipt = fixture.home / ".local/state/workspace-mcp-manager/distribution.json"
             self.assertTrue(receipt.is_file())
             evidence = json.loads(receipt.read_text(encoding="utf-8"))

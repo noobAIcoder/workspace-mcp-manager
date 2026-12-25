@@ -75,6 +75,10 @@ class RuntimeTests(unittest.TestCase):
         self.addCleanup(runtime.close)
         return runtime
 
+    def test_landlock_helper_disables_bytecode(self):
+        argv = server.landlock_exec_argv(42, 'true')
+        self.assertTrue(any('B' in arg for arg in argv[1:] if arg.startswith('-')))
+
     def test_retention_and_diagnostics(self):
         self.assertEqual(server.COMPLETED_COMMAND_TTL_SECONDS, 3600)
         self.assertEqual(server.MAX_RETAINED_OUTPUT_COMMANDS, 32)
