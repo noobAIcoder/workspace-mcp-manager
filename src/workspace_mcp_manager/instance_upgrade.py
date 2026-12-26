@@ -178,13 +178,13 @@ class InstanceUpgradeService:
         except (MaintenanceError, ValueError, OSError) as exc:
             self.blocked(str(exc))
 
-    def _verify(self, desired):
+    def verify(self, desired):
+        self.apply_service._qualify(desired)
         if desired.lifecycle.to_dict()['deployment'] == 'absent':
             return
         view = self.projection.preview(desired)
         if not view['proposed_plan']['valid'] or any(item['operation'] != 'NOOP' for item in view['proposed_plan']['operations']):
             self.blocked('completed instance no longer converges: ' + desired.instance_id.value)
-        self.apply_service._qualify(desired)
 
     def _committed_apply(self, state, row):
         path = self.paths.state_root / 'applied' / (row['instance_id'] + '.json')
@@ -227,7 +227,7 @@ class InstanceUpgradeService:
                     action='instance-rollback:' + state['token'], expected_plan_fingerprint=view['plan_fingerprint'])
                 if not result.get('ok'):
                     self.blocked('restore failed: ' + iid)
-                self._verify(original)
+                self.verify(original)
         atomic_json(Path(state['backup']) / 'result.json', state)
         self.journal.unlink()
         sync_dir(self.journal.parent)
@@ -265,7 +265,7 @@ class InstanceUpgradeService:
                 if actual[current_id].fingerprint() not in allowed:
                     self.blocked('instance configuration changed during upgrade: ' + current_id)
                 if row['phase'] == 'completed':
-                    self._verify(candidate)
+                    self.verify(candidate)
             for row in state['entries']:
                 current_id = row['instance_id']
                 if row['phase'] == 'completed':
@@ -281,7 +281,7 @@ class InstanceUpgradeService:
                     committed = self._committed_apply(state, row) if row['phase'] == 'applying' else None
                     if committed:
                         row['apply_transaction'] = committed
-                        self._verify(desired)
+                        self.verify(desired)
                     else:
                         # Review before replacing the declaration. On resume an
                         # incomplete apply is replanned against actual owned resources.

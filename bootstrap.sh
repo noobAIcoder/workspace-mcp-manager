@@ -513,7 +513,7 @@ setup_render_menu() {
     printf 'Inspection: %.160s\n' "$short_error"
   fi
   local primary='Install or upgrade' open='Open instance manager'
-  if [[ "$ownership" != standalone_distribution ]]; then open+=' (unavailable: install the manager first)'; fi
+  if [[ "$ownership" != standalone_distribution && "$ownership" != recognized_existing ]]; then open+=' (unavailable: install the manager first)'; fi
   if [[ "$ownership" == unknown ]] && ! $pending; then primary+=' (unavailable: verify installation status first)'; fi
   printf '\n1. %s\n2. %s\n3. Maintenance\n4. Installation details\n' "$primary" "$open"
   $legacy && printf '5. Import legacy toolkit instances\n'

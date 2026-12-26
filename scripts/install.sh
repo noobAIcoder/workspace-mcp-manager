@@ -771,7 +771,7 @@ EOF
   cat <<EOF | atomic_file_from_stdin "$stage/bin/workspace-mcp-manager-upgrade" 0755
 #!/usr/bin/env bash
 set -euo pipefail
-exec $(printf '%q' "$final/distribution/upgrade.sh") "\$@"
+exec $(printf '%q' "$final/distribution/upgrade.sh") --account-home $(printf '%q' "$ACCOUNT_HOME") --prefix $(printf '%q' "$PREFIX") "\$@"
 EOF
 }
 
@@ -1383,7 +1383,13 @@ payload={
  "instances_valid":b(instances_valid),
 }
 if sys.argv[15]:
-    payload["workflow"]=json.loads(sys.argv[15])
+    w=payload["workflow"]=json.loads(sys.argv[15])
+    # Earlier Setup versions render the preserved field but do not know
+    # how to present the workflow object.
+    payload["preserved"]=["settings, workspaces, credentials and inactive intent.\n"
+                          "Migrate: "+(", ".join(w["migrate"]) or "none")+"\n"
+                          "Restart sequentially: "+(", ".join(w["restart"]) or "none")+"\n"
+                          "Retire: "+(", ".join(w["candidates"]+w["managed_mcp"]+w["archive"]) or "none")]
 print(json.dumps(payload,sort_keys=True,separators=(",",":")))
 PY
 }
@@ -1425,7 +1431,10 @@ run_check() {
       *) install_required=false; upgrade_required=unknown ;;
     esac
   fi
-  if $candidate_known && ! $recovery_required && $INSTANCES_VALID; then
+  if ! $candidate_known && [[ -n "$installed_id" && -L "$release/bin/coding-tools-mcp" ]]; then
+    candidate_id="$installed_id"
+  fi
+  if [[ -n "$candidate_id" ]] && ! $recovery_required && $INSTANCES_VALID; then
     workflow=$(MAINTENANCE_TARGET="$candidate_id" maintenance_run review) || { printf '%s\n' "$workflow"; exit 2; }
   fi
   check_report "$classification" "$recovery_required" "$candidate_known" "$candidate_id" "$installed_id" "$install_required" "$upgrade_required" "$receipt_ok" "$INSTANCES_VALID" "$installed_product_version" "$candidate_product_version" "$installed_components" "$candidate_components"

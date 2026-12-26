@@ -512,14 +512,15 @@ class InstanceUpgradeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertTrue(json.loads(result.stdout)['recovery_required'])
 
-    def test_distribution_installer_refuses_pending_instance_upgrade(self):
+    def test_installer_refuses_instance_recovery_without_verified_receipt(self):
         import subprocess
         self.fail = 'one'; self.run_upgrade()
         script = Path(__file__).resolve().parents[1] / 'scripts/install.sh'
         result = subprocess.run(['bash', str(script), '--recover-only', '--account-home', str(self.home), '--prefix', str(self.prefix)],
                                 text=True, capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('resume the pending instance upgrade', result.stderr)
+        self.assertIn('instance recovery requires a verified active receipt', result.stderr)
+        self.assertTrue(self.service.journal.is_file())
 
     def test_symlinked_distribution_lock_cannot_start_upgrade(self):
         outside = self.home / 'outside'; outside.write_text('preserve')

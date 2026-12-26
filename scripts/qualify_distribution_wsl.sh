@@ -30,7 +30,11 @@ git_isolated() {
     git -c credential.helper= -c core.askPass= "$@"
 }
 
-REMOTE_SHA="$(git_isolated ls-remote "$REPOSITORY" "$RELEASE_REF" | cut -f1)"
+if [[ "$RELEASE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+  REMOTE_SHA="$RELEASE_REF"
+else
+  REMOTE_SHA="$(git_isolated ls-remote "$REPOSITORY" "$RELEASE_REF" | cut -f1)"
+fi
 [[ "$REMOTE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "cannot resolve qualification ref to an exact commit"
 
 curl -fsSL -o "$BOOTSTRAP" \
@@ -42,7 +46,7 @@ bash "$BOOTSTRAP" \
   --non-interactive \
   --qualification \
   --repository "$REPOSITORY" \
-  --ref "$RELEASE_REF" \
+  --ref "$REMOTE_SHA" \
   --account-home "$ISO_HOME" \
   >"$TMP_ROOT/install.out" 2>"$TMP_ROOT/install.err" \
   || { cat "$TMP_ROOT/install.err" >&2; fail "isolated clean installation failed"; }
@@ -50,7 +54,7 @@ bash "$BOOTSTRAP" \
 python3 - "$TMP_ROOT/install.out" "$REMOTE_SHA" "$EXPECTED_PRODUCT_VERSION" <<'PY'
 import json, pathlib, sys
 p=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-assert p["ok"] is True and p["action"] == "install", p
+assert p["ok"] is True and p["stage"] == "verified" and p["action"] == "install", p
 assert p["release_commit"] == sys.argv[2], p
 assert p["distribution_id"] == f"dist-{sys.argv[2]}", p
 assert p["product_version"] == sys.argv[3], p
@@ -81,7 +85,7 @@ $PREFIX/bin/workspace-mcp-manager-tui --help >/dev/null || fail "TUI frontend ca
 [ -x "$PREFIX/bin/workspace-mcp-reboot" ] || fail "reboot bridge is unavailable"
 [ -x "$PREFIX/bin/workspace-mcp-manager-upgrade" ] || fail "upgrade frontend is unavailable"
 
-for name in workspace-mcp-manager workspace-mcp-manager-tui workspace-mcp-reboot workspace-mcp-manager-upgrade; do
+for name in workspace-mcp-manager workspace-mcp-manager-tui workspace-mcp-reboot workspace-mcp-manager-upgrade coding-tools-mcp tunnel-client; do
   [ "$(readlink "$PREFIX/bin/$name")" = "../lib/workspace-mcp-manager/current/bin/$name" ] \
     || fail "stable entrypoint target mismatch: $name"
 done
@@ -90,7 +94,8 @@ done
   || fail "setup maintenance anchor mismatch"
 printf '0\n' | "$PREFIX/bin/workspace-mcp-manager-setup" --interactive \
   >"$TMP_ROOT/setup-menu.txt" || fail "offline setup menu exit failed"
-grep -Fq '7. Installation details' "$TMP_ROOT/setup-menu.txt" || fail "setup menu actions missing"
+grep -Fq '1. Install or upgrade' "$TMP_ROOT/setup-menu.txt" || fail "missing install or upgrade action"
+grep -Fq '4. Installation details' "$TMP_ROOT/setup-menu.txt" || fail "setup menu actions missing"
 
 [ "$($RELEASE/runtimes/python/bin/python3 --version)" = "Python 3.12.13" ] || fail "distribution Python mismatch"
 UV_IDENTITY=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["components"]["uv"]["expected_observable_identity"])' "$RELEASE/distribution/install-versions.lock")
@@ -137,17 +142,18 @@ import json, pathlib, sys
 p=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 assert p["ok"] is True and p["ownership"] == "standalone_distribution", p
 assert p["recovery_required"] is False and p["receipt_consistent"] is True, p
+assert not any(p["workflow"][k] for k in ("migrate", "candidates", "managed_mcp", "archive")), p
 PY
 
 bash "$BOOTSTRAP" \
   --non-interactive \
-  --qualification --repository "$REPOSITORY" --ref "$RELEASE_REF" --account-home "$ISO_HOME" \
+  --qualification --repository "$REPOSITORY" --ref "$REMOTE_SHA" --account-home "$ISO_HOME" \
   >"$TMP_ROOT/reinstall.out" 2>"$TMP_ROOT/reinstall.err" \
   || fail "same-release bootstrap rerun failed"
 python3 - "$TMP_ROOT/reinstall.out" "$REMOTE_SHA" <<'PY'
 import json, pathlib, sys
 p=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-assert p["ok"] is True and p["action"] == "noop", p
+assert p["ok"] is True and p["stage"] == "verified" and p["action"] == "noop", p
 assert p["release_commit"] == sys.argv[2], p
 PY
 
@@ -162,13 +168,13 @@ assert p["current_commit"] == p["remote_commit"] == sys.argv[2], p
 PY
 
 $PREFIX/bin/workspace-mcp-manager-upgrade \
-  --qualification --repository "$REPOSITORY" --ref "$REMOTE_SHA" --account-home "$ISO_HOME" \
+  --non-interactive --qualification --repository "$REPOSITORY" --ref "$REMOTE_SHA" \
   >"$TMP_ROOT/upgrade-noop.out" 2>"$TMP_ROOT/upgrade-noop.err" \
   || fail "unchanged-release installed upgrade failed"
 python3 - "$TMP_ROOT/upgrade-noop.out" "$REMOTE_SHA" <<'PY'
 import json, pathlib, sys
 p=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-assert p["ok"] is True and p["action"] == "noop", p
+assert p["ok"] is True and p["stage"] == "verified" and p["action"] == "noop", p
 assert p["release_commit"] == sys.argv[2], p
 PY
 

@@ -14,7 +14,6 @@ class PlatformLocksTests(unittest.TestCase):
             self.assertEqual(component['architecture'], 'aarch64')
             self.assertEqual(component['version'], x86['components'][name]['version'])
             self.assertEqual(component['dependencies'], x86['components'][name]['dependencies'])
-        # Both profiles ship the same MCP recipe, independently of the Manager lock.
-        self.assertEqual(set(arm['components']), {'python', 'uv'})
+        self.assertEqual(set(arm['components']), {'python', 'uv', 'coding_tools_mcp', 'tunnel_client'})
         self.assertEqual(set(arm['components']), set(x86['components']))
         self.assertIn('aarch64', arm['components']['uv']['acquisition_location'])

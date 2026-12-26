@@ -188,6 +188,7 @@ class Maintenance:
         self.registry = self.config / 'instances'
         self.journal = self.state / 'maintenance-transaction.json'
         self.lock_held = lock_held
+        self.waiting_upgrader = None
         if self.state.is_symlink() or self.config.is_symlink() or (self.prefix / 'bin').is_symlink():
             raise MaintenanceError('symlinked manager state/configuration root')
 
@@ -485,6 +486,11 @@ class Maintenance:
                         continue
                     field = 'cmdline'
                     argv = (process / field).read_bytes().decode('utf-8', errors='replace')
+                    if self.waiting_upgrader and int(process.name) == self.waiting_upgrader[0]:
+                        args = argv.split('\0')
+                        if len(args) > 1 and args[1] == self.waiting_upgrader[1]:
+                            del args[1]  # Retain every other argument and the executable.
+                            argv = '\0'.join(args)
                     if require_complete:
                         field = 'exe'
                         try:
@@ -532,7 +538,7 @@ class Maintenance:
         changed, restart = [], []
         for iid, raw in status['instances'].items():
             desired = DesiredInstance.from_dict(raw)
-            if desired.lifecycle.to_dict()['deployment'] == 'present' and paths.account_home != current_account_home():
+            if self.lock_held and desired.lifecycle.to_dict()['deployment'] == 'present' and paths.account_home != current_account_home():
                 raise MaintenanceError('cannot manage services for a different account home')
             if (desired.mcp.binary != str(release / 'runtimes/coding-tools-mcp/bin/coding-tools-mcp')
                     or desired.tunnel.binary != str(release / 'runtimes/tunnel-client/tunnel-client')):
@@ -557,6 +563,62 @@ class Maintenance:
         from workspace_mcp_manager.registry import InstanceRegistry
         return InstanceUpgradeService(paths, InstanceRegistry(self.registry), lock_held=self.lock_held)
 
+    def legacy_launchers(self, candidates):
+        """Identify only installer ancestors executing an inventoried Bash frontend."""
+        if not candidates:
+            return []
+        scripts = {self.root / 'releases' / name / 'distribution' / script
+                   for name in candidates for script in ('setup.sh', 'upgrade.sh')}
+        menus = []
+        pid = os.getppid()
+        while pid > 1:
+            process = Path('/proc') / str(pid)
+            try:
+                if process.stat().st_uid != os.getuid():
+                    break
+                args = (process / 'cmdline').read_bytes().split(b'\0')
+                script = Path(os.fsdecode(args[1])) if len(args) > 1 else None
+                if script in scripts and (process / 'exe').samefile('/bin/bash') and (
+                        process / 'fd/255').samefile(script):
+                    if script.name == 'setup.sh':
+                        menus.append(pid)
+                    elif script.read_bytes().rstrip().endswith(b'bash "$CHECKOUT/scripts/install.sh" "${args[@]}"'):
+                        # The old upgrader has already read its last command.
+                        # It only removes its temporary checkout on return.
+                        self.waiting_upgrader = (pid, str(script))
+                pid = int((process / 'stat').read_text().rsplit(')', 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                break  # Unproven callers stay protected by the reference scan.
+        return menus
+
+    def wait_for_legacy_setup(self, menus, target, review, result):
+        """Old menus still need their Python to display the migration result."""
+        import select
+        snapshot = self.installation_review(target)
+        if snapshot['migrate'] or snapshot['cleanup'] != review['cleanup']:
+            raise MaintenanceError('installation changed before Setup handoff')
+        # The outermost menu waits for its children. The subsequent
+        # reference scan also protects any independently open menu.
+        handle = os.pidfd_open(menus[-1])
+        print('Migration complete. Exit the previous Setup menu to finish cleanup automatically.',
+              file=sys.stderr, flush=True)
+        if os.fork():
+            # This is a phase result. Only the target worker reports final verification.
+            return dict(result, ok=True, action='instance-upgrade', stage='awaiting-setup-exit',
+                        cleanup_pending=True)
+        os.dup2(2, 1)  # Release the old menu's command substitution.
+        os.close(9)  # The parent releases the installer lock before returning.
+        self.lock_held = False
+        ready, _, _ = select.select([handle], [], [], 300)
+        os.close(handle)
+        if not ready:
+            raise MaintenanceError('previous Setup still open. Close it and retry Install or upgrade')
+        with self.locked():
+            self.lock_held = True
+            final = self.finish_installation(target, result['action'], snapshot['fingerprint'])
+            final['completed'] = result['completed']
+            return final
+
     def finish_installation(self, target, action, expected):
         """Called by install.sh under its account lock, using the activated Python."""
         release = self.root / 'releases' / target
@@ -580,6 +642,9 @@ class Maintenance:
                 if not migrated['ok']:
                     return result
             result['stage'] = 'cleanup'
+            menus = self.legacy_launchers(review['candidates'])
+            if menus:
+                return self.wait_for_legacy_setup(menus, target, review, result)
             prune = self.preview_prune()
             if prune['active'] != target:
                 raise MaintenanceError('installation changed before cleanup')
@@ -634,19 +699,16 @@ class Maintenance:
                 or receipt.get('install_json_sha256') != hashlib.sha256((active / 'install.json').read_bytes()).hexdigest()):
             raise MaintenanceError('pruning requires a verified active unified distribution')
         self.validate_runtime(active)
-        paths = self.manager_paths()
+        worker = self.instance_upgrader()
         from workspace_mcp_manager import managed_mcp
         from workspace_mcp_manager.domain import DesiredInstance
-        from workspace_mcp_manager.lifecycle import HostApplyService
-        from workspace_mcp_manager.registry import InstanceRegistry
 
-        worker = HostApplyService(paths, InstanceRegistry(self.registry))
         for iid, raw in status['instances'].items():
             desired = DesiredInstance.from_dict(raw)
             if (desired.mcp.binary != str(active / 'runtimes/coding-tools-mcp/bin/coding-tools-mcp')
                     or desired.tunnel.binary != str(active / 'runtimes/tunnel-client/tunnel-client')):
                 raise MaintenanceError('migrate both runtimes before pruning: ' + iid)
-            worker._qualify(desired)
+            worker.verify(desired)
 
         candidates = [item['id'] for item in status['releases'] if item['id'] != active.name]
         roots = [active.parent / item for item in candidates + status['retained_legacy']]
