@@ -26,6 +26,8 @@ import uuid
 
 COMMANDS = ('workspace-mcp-manager', 'workspace-mcp-manager-tui', 'workspace-mcp-reboot', 'workspace-mcp-manager-upgrade')
 SETUP = 'workspace-mcp-manager-setup'
+RUNTIME_LINKS = {name: '../lib/workspace-mcp-manager/current/bin/' + name
+                 for name in ('coding-tools-mcp', 'tunnel-client')}
 RELEASE = re.compile(r'dist-[0-9a-f]{40}\Z')
 
 
@@ -254,6 +256,11 @@ class Maintenance:
             elif target != expected:
                 raise MaintenanceError(f'foreign entry point: {name}')
             result[name] = target
+        # Historical installations do not own independent commands.
+        for name, target in RUNTIME_LINKS.items():
+            path = self.prefix / 'bin' / name
+            if path.is_symlink() and os.readlink(path) == target and self.root.is_dir():
+                result[name] = target
         return result
 
     def status(self):
@@ -534,7 +541,7 @@ class Maintenance:
             worker._qualify(desired)
 
         candidates = [item['id'] for item in status['releases'] if item['id'] != active.name]
-        roots = [active.parent / item for item in candidates]
+        roots = [active.parent / item for item in candidates + status['retained_legacy']]
         store = managed_mcp.root(self.home)
         builds = []
         if os.path.lexists(store):
@@ -552,7 +559,7 @@ class Maintenance:
                     roots.append(folder)
             except (ValueError, RuntimeError, OSError, ManagerError) as exc:
                 raise MaintenanceError('unverified legacy MCP build: ' + str(exc)) from exc
-        refs = self.runtime_references(status['instances'], [str(p) for p in roots], require_complete=True)
+        refs = self.runtime_references(status['instances'], [str(p) for p in roots], require_complete=True) if roots else {}
         for name in ('coding-tools-mcp', 'tunnel-client'):
             path = self.prefix / 'bin' / name
             if path.is_symlink():
@@ -580,8 +587,21 @@ class Maintenance:
             paths = [self.root / 'releases' / name for name in fresh['candidates']]
             paths.extend(store / name for name in fresh['managed_mcp'])
             pointer = store / 'default.json' if fresh['managed_mcp'] else None
+            archived = fresh['retained_legacy']
+            if archived:
+                backups = self.state / 'backups'
+                if backups.is_symlink():
+                    raise MaintenanceError('unsafe backup directory')
+                destination = backups / ('legacy-releases-' + uuid.uuid4().hex)
+                destination.mkdir(parents=True, mode=0o700)
+                for name in archived:
+                    os.rename(self.root / 'releases' / name, destination / name)
+                sync_dir(destination)
+                sync_dir(backups)
+                sync_dir(self.root / 'releases')
             removed = self.remove_obsolete(paths, pointer=pointer)
-            return {'ok': True, 'action': 'prune', 'active': fresh['active'], 'removed': removed}
+            return {'ok': True, 'action': 'prune', 'active': fresh['active'], 'removed': removed,
+                    'archived': archived}
 
     def preview_bundled_uninstall(self, component):
         if component not in {'mcp', 'tunnel'}:
@@ -676,13 +696,19 @@ class Maintenance:
             pointer.unlink(missing_ok=True)
             sync_dir(pointer.parent)
         for path, quarantine in pairs:
+            # The rename commits removal. The existing maintenance journal
+            # protects the remaining inventory if deletion is interrupted.
+            self.save_journal({'schema_version': 1, 'operation': 'prune', 'target': path.name,
+                               'prefix': str(self.prefix), 'inventory': inventory(path)})
             os.rename(path, quarantine)
             sync_dir(path.parent)
+            sync_dir(quarantine.parent)
             try:
                 shutil.rmtree(quarantine)
                 sync_dir(quarantine.parent)
             except OSError as exc:
                 raise MaintenanceError('obsolete installation quarantined at ' + str(quarantine)) from exc
+            self.clear_journal()
         return [path.name for path in paths]
 
     def preview(self, action, target=None):
@@ -904,6 +930,14 @@ class Maintenance:
 
     def load_journal(self):
         value = read_json(self.journal)
+        if value.get('operation') == 'prune':
+            if (set(value) != {'schema_version', 'operation', 'prefix', 'target', 'inventory'}
+                    or value['schema_version'] != 1 or value['prefix'] != str(self.prefix)
+                    or not isinstance(value['target'], str)
+                    or not re.fullmatch(r'dist-[0-9a-f]{40}|[0-9a-f]{64}', value['target'])
+                    or not isinstance(value['inventory'], dict) or not value['inventory']):
+                raise MaintenanceError('malformed retirement journal')
+            return value
         required = {'schema_version', 'operation', 'phase', 'token', 'previous', 'target', 'inventory', 'entrypoints', 'receipt_sha256', 'completed_instances'}
         if set(value) != required or value['schema_version'] != 1 or value['operation'] not in {'rollback', 'uninstall'}:
             raise MaintenanceError('malformed maintenance journal')
@@ -925,7 +959,7 @@ class Maintenance:
             if not name or PurePosixPath(name).is_absolute() or '..' in PurePosixPath(name).parts:
                 raise MaintenanceError('unsafe journal path')
         for name, target in value['entrypoints'].items():
-            if name not in (*COMMANDS, SETUP) or not isinstance(target, str):
+            if name not in (*COMMANDS, SETUP, *RUNTIME_LINKS) or not isinstance(target, str):
                 raise MaintenanceError('unsafe journal entry point')
             if name != SETUP and target != '../lib/workspace-mcp-manager/current/bin/' + name:
                 raise MaintenanceError('unsafe journal entry target')
@@ -933,16 +967,20 @@ class Maintenance:
                 raise MaintenanceError('unsafe setup journal target')
         return value
 
-    def finish_uninstall(self, journal):
-        quarantine = self.quarantine(journal)
-        if self.root.exists() or self.root.is_symlink():
-            raise MaintenanceError('new distribution exists; cannot finish old uninstall')
+    @staticmethod
+    def check_quarantine(quarantine, journal):
         # A partially removed quarantine is permitted, but every remaining byte
         # must still match the inventory captured before the commit point.
         if quarantine.exists() or quarantine.is_symlink():
             remaining = inventory(quarantine)
             if any(journal['inventory'].get(name) != value for name, value in remaining.items()):
                 raise MaintenanceError('quarantine changed; refusing cleanup')
+
+    def finish_uninstall(self, journal):
+        quarantine = self.quarantine(journal)
+        if self.root.exists() or self.root.is_symlink():
+            raise MaintenanceError('new distribution exists; cannot finish old uninstall')
+        self.check_quarantine(quarantine, journal)
         receipt = self.state / 'distribution.json'
         if receipt.is_symlink():
             raise MaintenanceError('foreign receipt blocks uninstall')
@@ -966,6 +1004,24 @@ class Maintenance:
             sync_dir(self.root.parent)
         self.clear_journal()
 
+    def recover_prune(self, value):
+        name = value['target']
+        quarantine = self.root.parent / ('.workspace-mcp-manager-uninstall-bundle-' + name)
+        with self.quiescent_instances(self.declarations()):
+            status = self.status()
+            if status['ownership'] != 'standalone_distribution' or status['current'] == name:
+                raise MaintenanceError('retirement authority changed')
+            if os.path.lexists(quarantine):
+                self.check_quarantine(quarantine, value)
+                refs = self.runtime_references(status['instances'], [str(quarantine)], require_complete=True)
+                if any(str(quarantine) in source for source in refs.values()):
+                    raise MaintenanceError('retirement quarantine is still referenced')
+                shutil.rmtree(quarantine)
+                sync_dir(quarantine.parent)
+            # Before rename, leave the original for a fresh reviewed prune.
+            self.clear_journal()
+            return {'ok': True, 'action': 'recover', 'result': 'retirement-recovered'}
+
     def recover(self):
         with self.locked():
             if not self.journal.exists() and not self.journal.is_symlink():
@@ -976,6 +1032,8 @@ class Maintenance:
                     return LegacyImportService(paths, InstanceRegistry(paths.registry_dir), lock_held=True).recover()
                 return {'ok': True, 'action': 'recover', 'result': 'no-maintenance-transaction'}
             value = self.load_journal()
+            if value['operation'] == 'prune':
+                return self.recover_prune(value)
             if value['operation'] == 'uninstall':
                 if self.quarantine(value).is_symlink():
                     raise MaintenanceError('foreign uninstall quarantine')
