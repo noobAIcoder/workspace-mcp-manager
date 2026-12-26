@@ -549,7 +549,7 @@ class ComponentsScreen(BaseScreen):
         yield Header()
         with Vertical(classes="page"):
             yield Static("[b]Manage Components[/b]", classes="title")
-            yield Static("Update Manager to install both runtimes. Migrate instances separately.", classes="card")
+            yield Static("Install or upgrade in Setup updates both runtimes and migrates instances.", classes="card")
             yield DataTable(id="component-rows", cursor_type="row", zebra_stripes=True)
             yield Static("Select a component to see its path and official instructions.", id="component-detail", classes="card")
             yield TextArea("", read_only=True, id="component-instructions")

@@ -269,7 +269,7 @@ class Maintenance:
         predecessor = current.is_symlink() and re.fullmatch(r'releases/[0-9a-f]{64}', os.readlink(current)) is not None
         entries = self.entrypoints(predecessor=predecessor)
         pending = any(path.exists() or path.is_symlink() for path in [self.journal, self.state / 'distribution-transaction.json']) or bool(list((self.state / 'imports').glob('*.json')))
-        base = {'ok': True, 'ownership': 'absent', 'current': None, 'releases': [],
+        base = {'ok': True, 'ownership': 'absent', 'current': None, 'releases': [], 'retained_legacy': [],
                 'instances': declarations, 'recovery_required': pending, 'entrypoints': entries}
         upgrade = self.state / 'instance-upgrade.json'
         if upgrade.exists() or upgrade.is_symlink():
@@ -513,6 +513,115 @@ class Maintenance:
                     sources['running executable:' + Path(root).name] = root
         return sources
 
+    def installation_review(self, target):
+        """Bind the work that survives the selector change to the single review."""
+        if not RELEASE.fullmatch(target):
+            raise MaintenanceError('invalid installation target')
+        status = self.status()
+        if status['recovery_required']:
+            raise MaintenanceError('recover pending work first')
+        for name, expected in RUNTIME_LINKS.items():
+            link = self.prefix / 'bin' / name
+            if os.path.lexists(link) and status['entrypoints'].get(name) != expected:
+                raise MaintenanceError('independent command blocks installation: ' + str(link))
+        paths = self.manager_paths()
+        from workspace_mcp_manager import managed_mcp
+        from workspace_mcp_manager.domain import DesiredInstance
+        from workspace_mcp_manager.paths import current_account_home
+        release = self.root / 'releases' / target
+        changed, restart = [], []
+        for iid, raw in status['instances'].items():
+            desired = DesiredInstance.from_dict(raw)
+            if desired.lifecycle.to_dict()['deployment'] == 'present' and paths.account_home != current_account_home():
+                raise MaintenanceError('cannot manage services for a different account home')
+            if (desired.mcp.binary != str(release / 'runtimes/coding-tools-mcp/bin/coding-tools-mcp')
+                    or desired.tunnel.binary != str(release / 'runtimes/tunnel-client/tunnel-client')):
+                changed.append(iid)
+                if desired.lifecycle.to_dict() == {'deployment': 'present', 'runtime': 'running'}:
+                    restart.append(iid)
+        candidates = [item['id'] for item in status['releases'] if item['id'] != target]
+        manifests = {name: digest(read_json(release.parent / name / 'install.json')) for name in candidates}
+        historical = {name: inventory(release.parent / name) for name in status['retained_legacy']}
+        store = managed_mcp.root(self.home)
+        if os.path.lexists(store) and store.resolve() != store:
+            raise MaintenanceError('unsafe legacy MCP store')
+        builds = self.managed_builds(store)
+        cleanup = digest([manifests, historical, inventory(store) if store.exists() else None])
+        return {'target': target, 'migrate': changed, 'restart': restart, 'candidates': candidates,
+                'archive': list(historical), 'managed_mcp': builds, 'cleanup': cleanup,
+                'fingerprint': digest([target, status['instances'], cleanup])}
+
+    def instance_upgrader(self):
+        paths = self.manager_paths()
+        from workspace_mcp_manager.instance_upgrade import InstanceUpgradeService
+        from workspace_mcp_manager.registry import InstanceRegistry
+        return InstanceUpgradeService(paths, InstanceRegistry(self.registry), lock_held=self.lock_held)
+
+    def finish_installation(self, target, action, expected):
+        """Called by install.sh under its account lock, using the activated Python."""
+        release = self.root / 'releases' / target
+        result = {'ok': False, 'action': action, 'distribution_id': target, 'stage': 'migration',
+                  'completed': [], 'removed': [], 'archived': [], 'receipt': str(self.state / 'distribution.json')}
+        try:
+            if release != Path(__file__).resolve().parents[1] or (self.root / 'current').resolve() != release:
+                raise MaintenanceError('activated release changed during handoff')
+            manifest = read_json(release / 'install.json')
+            result.update(release_commit=manifest['release_commit'], product_version=manifest['product_version'])
+            review = self.installation_review(target)
+            if review['fingerprint'] != expected:
+                raise MaintenanceError('installation state changed during activation')
+            if review['migrate']:
+                worker = self.instance_upgrader()
+                preview = worker.preview()
+                if [row['instance_id'] for row in preview['instances']] != review['migrate']:
+                    raise MaintenanceError('instance selection changed during activation')
+                migrated = worker.apply(preview, preview['fingerprint'])
+                result.update({k: v for k, v in migrated.items() if k not in ('ok', 'action')})
+                if not migrated['ok']:
+                    return result
+            result['stage'] = 'cleanup'
+            prune = self.preview_prune()
+            if prune['active'] != target:
+                raise MaintenanceError('installation changed before cleanup')
+            if prune['candidates'] or prune['managed_mcp'] or prune['retained_legacy']:
+                if self.installation_review(target)['cleanup'] != review['cleanup']:
+                    raise MaintenanceError('retirement candidates changed after review')
+                retired = self.apply_prune(prune, 'PRUNE')
+                result.update(removed=retired['removed'], archived=retired['archived'])
+                result['stage'] = 'verification'
+                prune = self.preview_prune()
+            if (prune['active'] != target or prune['candidates'] or prune['managed_mcp']
+                    or prune['retained_legacy'] or any(not (self.prefix / 'bin' / name).is_symlink()
+                    or os.readlink(self.prefix / 'bin' / name) != link for name, link in RUNTIME_LINKS.items())):
+                raise MaintenanceError('incomplete final installation')
+            if action == 'noop' and (result['completed'] or result['removed'] or result['archived']):
+                result['action'] = 'reconcile'
+            result.update(ok=True, stage='verified', instances=prune['instances'])
+        except Exception as exc:
+            result.update(error=str(exc), recovery_required=os.path.lexists(self.journal)
+                          or os.path.lexists(self.state / 'instance-upgrade.json'))
+        return result
+
+    def managed_builds(self, store):
+        from workspace_mcp_manager import managed_mcp
+        from workspace_mcp_manager.errors import ManagerError
+        builds = []
+        if os.path.lexists(store):
+            if store.resolve() != store or not store.is_dir():
+                raise MaintenanceError('unsafe legacy MCP store')
+            try:
+                managed_mcp.managed_binary(self.home)
+                for folder in sorted(store.iterdir()):
+                    if folder.name == 'default.json':
+                        continue
+                    managed_mcp._verify_files(folder, managed_mcp._receipt(folder))
+                    if not (folder / 'pyvenv.cfg').is_file():
+                        raise MaintenanceError('unverified legacy MCP environment')
+                    builds.append(folder.name)
+            except (ValueError, RuntimeError, OSError, ManagerError) as exc:
+                raise MaintenanceError('unverified legacy MCP build: ' + str(exc)) from exc
+        return builds
+
     def preview_prune(self):
         status = self.status()
         if status['recovery_required'] or status['ownership'] != 'standalone_distribution':
@@ -527,7 +636,6 @@ class Maintenance:
         self.validate_runtime(active)
         paths = self.manager_paths()
         from workspace_mcp_manager import managed_mcp
-        from workspace_mcp_manager.errors import ManagerError
         from workspace_mcp_manager.domain import DesiredInstance
         from workspace_mcp_manager.lifecycle import HostApplyService
         from workspace_mcp_manager.registry import InstanceRegistry
@@ -543,22 +651,8 @@ class Maintenance:
         candidates = [item['id'] for item in status['releases'] if item['id'] != active.name]
         roots = [active.parent / item for item in candidates + status['retained_legacy']]
         store = managed_mcp.root(self.home)
-        builds = []
-        if os.path.lexists(store):
-            if store.resolve() != store or not store.is_dir():
-                raise MaintenanceError('unsafe legacy MCP store')
-            try:
-                managed_mcp.managed_binary(self.home)
-                for folder in sorted(store.iterdir()):
-                    if folder.name == 'default.json':
-                        continue
-                    managed_mcp._verify_files(folder, managed_mcp._receipt(folder))
-                    if not (folder / 'pyvenv.cfg').is_file():
-                        raise MaintenanceError('unverified legacy MCP environment')
-                    builds.append(folder.name)
-                    roots.append(folder)
-            except (ValueError, RuntimeError, OSError, ManagerError) as exc:
-                raise MaintenanceError('unverified legacy MCP build: ' + str(exc)) from exc
+        builds = self.managed_builds(store)
+        roots.extend(store / name for name in builds)
         refs = self.runtime_references(status['instances'], [str(p) for p in roots], require_complete=True) if roots else {}
         for name in ('coding-tools-mcp', 'tunnel-client'):
             path = self.prefix / 'bin' / name
@@ -1078,14 +1172,20 @@ def main():
     parser.add_argument('--account-home', required=True)
     parser.add_argument('--prefix', required=True)
     parser.add_argument('--lock-held', action='store_true')
-    parser.add_argument('--action', choices=['status', 'preview', 'apply', 'recover'], required=True)
-    parser.add_argument('--operation', choices=['rollback', 'uninstall', 'uninstall-mcp', 'uninstall-tunnel', 'prune'])
+    parser.add_argument('--action', choices=['status', 'preview', 'apply', 'recover', 'review', 'finish', 'resume'], required=True)
+    parser.add_argument('--operation', choices=['rollback', 'uninstall', 'uninstall-mcp', 'uninstall-tunnel', 'prune', 'install', 'upgrade', 'migration', 'noop'])
     parser.add_argument('--target')
     parser.add_argument('--confirmation')
     args = parser.parse_args()
     try:
         service = Maintenance(args.account_home, args.prefix, lock_held=args.lock_held)
-        if args.action == 'status':
+        if args.action == 'review':
+            result = service.installation_review(args.target)
+        elif args.action == 'finish':
+            result = service.finish_installation(args.target, args.operation, args.confirmation)
+        elif args.action == 'resume':
+            result = service.instance_upgrader().recover()
+        elif args.action == 'status':
             result = service.status()
         elif args.action == 'preview':
             result = service.preview(args.operation, args.target)
@@ -1094,7 +1194,7 @@ def main():
         else:
             result = service.recover()
         print(json.dumps(result, sort_keys=True))
-        return 0
+        return 0 if result.get('ok', True) else 2
     except Exception as exc:
         # The installer adapter always returns a structured failure, including
         # domain validation and host lifecycle errors from imported workers.

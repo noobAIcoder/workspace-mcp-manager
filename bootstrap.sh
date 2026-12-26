@@ -4,6 +4,15 @@ set -euo pipefail
 bootstrap_source=${BASH_SOURCE[0]}
 [[ "$bootstrap_source" == */* ]] || bootstrap_source="./$bootstrap_source"
 BOOTSTRAP_BASE=$(cd -- "${bootstrap_source%/*}" && pwd -P)
+# Keep the waiting menu and its Python helpers on the stable selector. A
+# deliberate rollback can leave Setup anchored to another maintenance release.
+if [[ "$BOOTSTRAP_BASE" == */workspace-mcp-manager/releases/dist-*/distribution ]]; then
+  current="${BOOTSTRAP_BASE%/releases/*}/current/distribution"
+  if [[ "$current/setup.sh" -ef "$bootstrap_source" ]]; then
+    if [[ "$bootstrap_source" != "$current/setup.sh" ]]; then exec bash "$current/setup.sh" "$@"; fi
+    BOOTSTRAP_BASE="$current"
+  fi
+fi
 if [[ -f "$BOOTSTRAP_BASE/bootstrap-python.sh" ]]; then
   source "$BOOTSTRAP_BASE/bootstrap-python.sh"
 elif [[ -f "$BOOTSTRAP_BASE/scripts/bootstrap-python.sh" ]]; then
@@ -192,6 +201,7 @@ if not p["ok"]:
  error=p.get("error", "operation failed")
  if isinstance(error,dict): error=error.get("message", str(error))
  print("Blocked or interrupted: "+str(error))
+ if p.get("stage"): print("The distribution is active. Retry Install or upgrade to finish "+p["stage"]+".")
 else:
  action=p.get("action") or ("legacy instances imported" if "completed" in p else "operation")
  print("Completed: "+{"noop":"manager already current", "install":"manager installed", "upgrade":"manager updated", "instance-upgrade":"instance runtimes refreshed", "migration":"manager installation upgraded", "recover":"recovery completed", "rollback":"previous manager version restored", "uninstall":"manager uninstalled", "prune":"obsolete distributions removed"}.get(action, str(action).replace("_", " "))+".")
@@ -199,7 +209,8 @@ if p.get("backup"): print("Preserved data: "+p["backup"])
 if p.get("product_version"): print("Manager version: "+p["product_version"])
 if p.get("completed_instances"): print("Removed deployments: "+", ".join(p["completed_instances"]))
 if p.get("remaining_instances"): print("Deployments still requiring removal: "+", ".join(p["remaining_instances"]))
-if p.get("completed"): print(("Upgraded instances: " if p.get("action")=="instance-upgrade" else "Imported instances: ")+", ".join(p["completed"]))
+if p.get("removed"): print("Removed obsolete programs: "+", ".join(p["removed"]))
+if p.get("completed"): print(("Upgraded instances: " if p.get("stage") or p.get("action")=="instance-upgrade" else "Imported instances: ")+", ".join(p["completed"]))
 if p.get("remaining"): print("Instances remaining: "+", ".join(p["remaining"]))
 if p.get("failed"): print("Needs attention: "+p["failed"])
 if p.get("unattempted"): print("Instances not attempted: "+", ".join(p["unattempted"]))
@@ -246,7 +257,16 @@ if installed: print("Installed manager version: "+installed)
 if candidate: print("Candidate manager version: "+candidate)
 if "instances" in s: print("Affected instances: "+(", ".join(s["instances"]) or "none"))
 elif p.get("instance_count") is not None: print("Configured instances preserved: "+str(p["instance_count"]))
-print("Preserved: "+", ".join(p.get("preserved", ["existing instance settings, runtime paths, and services"])))
+if p.get("workflow"):
+ w=p["workflow"]
+ print("Target: "+w["target"])
+ for key,label in (("migrate","Change both runtime paths"),("restart","Restart one at a time"),
+                   ("candidates","Remove obsolete distributions"),("managed_mcp","Remove managed MCP builds"),
+                   ("archive","Archive predecessor toolkits")):
+  print(label+": "+(", ".join(w[key]) or "none"))
+ print("Stopped and absent instances stay inactive. Cleanup follows health and reference checks.")
+else:
+ print("Preserved: "+", ".join(p.get("preserved", ["instance settings and independent software"])))
 if action=="uninstall":
  print("Existing deployments will be stopped and removed before deleting program files.")
  print("Original declarations, removed profiles, and logs will be saved in a protected backup.")
@@ -492,18 +512,12 @@ setup_render_menu() {
     local short_error="${inspection_error%%$'\n'*}"
     printf 'Inspection: %.160s\n' "$short_error"
   fi
-  local primary='Install manager' open='Open instance manager'
-  case "$ownership" in
-    recognized_existing) primary='Upgrade manager installation' ;;
-    standalone_distribution) primary='Review manager update' ;;
-    absent) open+=' (unavailable: install the manager first)' ;;
-    *) primary='Install or update manager (unavailable: verify installation status first)'; open+=' (unavailable: verify installation status first)' ;;
-  esac
-  if $pending; then primary+=' (unavailable: recover in Maintenance first)'; fi
-  printf '\n1. Uninstall manager\n2. Migrate instance runtimes\n3. Remove obsolete distributions\n4. %s\n5. %s\n6. Maintenance\n7. Installation details\n' "$primary" "$open"
-  $legacy && printf '8. Import legacy toolkit instances\n'
-  printf '\nInstall the unified distribution, migrate instances, then remove obsolete releases.\n'
-  printf 'Migration preserves individual settings. External tools are left in place.\n'
+  local primary='Install or upgrade' open='Open instance manager'
+  if [[ "$ownership" != standalone_distribution ]]; then open+=' (unavailable: install the manager first)'; fi
+  if [[ "$ownership" == unknown ]] && ! $pending; then primary+=' (unavailable: verify installation status first)'; fi
+  printf '\n1. %s\n2. %s\n3. Maintenance\n4. Installation details\n' "$primary" "$open"
+  $legacy && printf '5. Import legacy toolkit instances\n'
+  printf '\nInstallation includes instance migration, health checks and removal of obsolete programs.\n'
   printf '0. Exit\n\nChoice [0]: '
 }
 
@@ -562,25 +576,16 @@ setup_next_steps() {
 setup_install_task() {
   local choice outcome_file outcome target mode=${1:-manager}
   install_ready=false
-  if $pending; then printf 'Blocked: recover the interrupted operation in Maintenance first.\n'; return 0; fi
+  if $pending; then
+    printf 'Recovering previously approved work…\n'
+    local recovered
+    if [[ -z "$backend" ]] || ! recovered=$(bash "$backend" --recover-only --account-home "$ACCOUNT_HOME" --prefix "$PREFIX"); then
+      printf 'Recovery incomplete. %s\n' "${recovered:-Review Maintenance.}"; return 0
+    fi
+    setup_inspect
+  fi
   case "$ownership" in absent|recognized_existing|standalone_distribution) ;; *) printf 'Blocked: verify installation status in Installation details first.\n'; return 0 ;; esac
-  if [[ -n "$LOCAL_REPO" ]]; then
-    printf '\nInstall/update from local checkout: %s\nOnly manager and Textual dependencies are installed. Existing MCP/tunnel instance references stay unchanged.\n' "$LOCAL_REPO"
-  else
-    printf '\nInstall or update manager\n\nThis task contacts the release server and reviews the candidate before any change.\n'
-  fi
-  if [[ "$ownership" == recognized_existing ]]; then printf 'Upgrading this older manager installation preserves instance settings and running services. This does not import legacy toolkit instances.\n'; fi
-  if [[ "$mode" != guided ]]; then
-  printf '\n1. Inspect candidate and review change\n0. Back\n\nChoice [0]: '
-  while true; do
-    setup_read choice || return 0
-    case "$choice" in
-      1) break ;;
-      0|'') return 0 ;;
-      *) printf 'Choose 1 or 0.\nChoice [0]: ' ;;
-    esac
-  done
-  fi
+  if [[ -n "$LOCAL_REPO" ]]; then printf '\nInstall or upgrade from local checkout: %s\n' "$LOCAL_REPO"; fi
   setup_readiness
   if ! $host_ready; then printf 'Blocked: installation prerequisites need attention.\n%s\n' "$readiness"; return 0; fi
   outcome_file=$(mktemp)
@@ -589,7 +594,7 @@ setup_install_task() {
   if [[ -n "$LOCAL_REPO" ]]; then printf 'Inspecting local checkout…\n'; else printf 'Checking the release server…\n'; fi
   if ! bash "$self" "${args[@]}"; then
     rm -f -- "$outcome_file"
-    printf 'Blocked or interrupted: installation/update did not complete. Review the diagnostic above. Installation was not completed; inspect local status before retrying.\n'; return 0
+    printf 'Blocked or interrupted: installation/update did not complete. Inspect local status before retrying.\n'; return 0
   fi
   outcome=$(json_value outcome <"$outcome_file" 2>/dev/null) || outcome=unknown
   target=$(json_value target_release <"$outcome_file" 2>/dev/null) || target=''
@@ -748,7 +753,7 @@ setup_maintenance_task() {
       rollback_count=$(python3 -c 'import json,sys; s=json.load(sys.stdin); print(sum(r["id"]!=s.get("current") for r in s.get("releases",[])))' <<<"$status")
       [[ "$rollback_count" != 0 ]] || rollback_reason=' (unavailable: no previous version retained)'
     fi
-    printf '2. Restore a previous manager version%s\n3. Uninstall manager%s\n0. Back\n\nChoice [0]: ' "$rollback_reason" "$reason"
+    printf '2. Restore a previous manager version%s\n3. Uninstall manager%s\n4. Migrate instance runtimes\n5. Remove obsolete distributions\n0. Back\n\nChoice [0]: ' "$rollback_reason" "$reason"
     setup_read choice || return 0
     fi
     case "$choice" in
@@ -807,7 +812,9 @@ setup_maintenance_task() {
         rm -f -- "$preview"
         return 0
         ;;
-      *) printf 'Choose 1, 2, 3, or 0.\n' ;;
+      4) setup_migrate_instances; return 0 ;;
+      5) setup_prune_task; return 0 ;;
+      *) printf 'Choose one of the listed tasks.\n' ;;
     esac
   done
 }
@@ -940,14 +947,11 @@ setup_menu() {
     setup_read choice || return 0
     case "$choice" in
       0|'') return 0 ;;
-      1) setup_maintenance_task 3 ;;
-      2) setup_migrate_instances ;;
-      3) setup_prune_task ;;
-      4) setup_install_task ;;
-      5) setup_open_manager ;;
-      6) setup_maintenance_task ;;
-      7) setup_details ;;
-      8) setup_import_task ;;
+      1) setup_install_task ;;
+      2) setup_open_manager ;;
+      3) setup_maintenance_task ;;
+      4) setup_details ;;
+      5) if $legacy; then setup_import_task; fi ;;
       *) printf 'Choose one of the listed tasks, or 0 to exit.\n' ;;
     esac
   done
@@ -967,6 +971,18 @@ if $INTERACTIVE; then
   ! $CHECK_REMOTE && ! $REVIEW || die "--check/--review require --non-interactive"
   setup_menu
   exit $?
+fi
+
+# Recover locally before fetching. Opening Setup and checking for updates
+# must remain read-only, including when a previous transaction is pending.
+if ! $CHECK_REMOTE; then
+  state="$ACCOUNT_HOME/.local/state/workspace-mcp-manager"
+  if compgen -G "$state/*-transaction.json" >/dev/null || compgen -G "$state/imports/*.json" >/dev/null ||
+     [[ -e "$state/instance-upgrade.json" || -L "$state/instance-upgrade.json" ]]; then
+    backend=$(setup_backend)
+    [[ -n "$backend" ]] || die "local recovery installer is unavailable"
+    bash "$backend" --recover-only --account-home "$ACCOUNT_HOME" --prefix "$PREFIX" >&2 || die "recovery incomplete"
+  fi
 fi
 
 for command in bash git mktemp rm mkdir; do require_command "$command"; done
@@ -1069,10 +1085,7 @@ for name,component in json.load(open(sys.argv[1]))["components"].items():
 PYVERSIONS
   if [[ "$(json_value recovery_required <<<"$preview")" == True ]]; then die "recover the interrupted operation before continuing"; fi
   if [[ "$(json_value install_required <<<"$preview")" == False ]]; then
-    printf 'Already current; no update needed.\n'
-    review_outcome already-current
-    if $CONFIGURE; then "$PREFIX/bin/workspace-mcp-manager-tui"; fi
-    exit 0
+    printf 'Already current. Check for remaining migration and cleanup.\n'
   fi
   printf 'Apply this installation/update? [y/N]: '
   IFS= read -r confirmation || { printf 'Cancelled: no installation changes.\n'; review_outcome cancelled; exit 0; }
@@ -1080,13 +1093,15 @@ PYVERSIONS
   [[ "$(installation_fingerprint)" == "$preview_fingerprint" ]] || die "installation state changed after preview; inspect again"
   refreshed=$(bash "$CHECKOUT/scripts/install.sh" --check "${check_args[@]}") || die "candidate reinspection failed"
   [[ "$refreshed" == "$preview" ]] || die "installation state changed after preview; inspect again"
-  args+=(--expected-setup-fingerprint "$preview_fingerprint")
+  work=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("workflow",{}).get("fingerprint",""))' <<<"$preview")
+  args+=(--expected-setup-fingerprint "$preview_fingerprint${work:+:$work}")
 fi
 printf 'Validating and staging the selected distribution…\n' >&2
 if $REVIEW; then
   if result=$(bash "$CHECKOUT/scripts/install.sh" "${args[@]}"); then
     setup_result <<<"$result"
-    review_outcome completed
+    if [[ "$(json_value action <<<"$result")" == noop ]]; then review_outcome already-current
+    else review_outcome completed; fi
     if $CONFIGURE; then "$PREFIX/bin/workspace-mcp-manager-tui"; fi
   else
     setup_result <<<"$result" || printf '%s\n' "$result"

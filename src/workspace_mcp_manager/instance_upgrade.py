@@ -18,7 +18,8 @@ from .upgrade_state import JOURNAL_NAME, read_upgrade, upgrade_authority
 
 
 class InstanceUpgradeService:
-    def __init__(self, paths, registry, *, projection=None, apply_service=None):
+    def __init__(self, paths, registry, *, projection=None, apply_service=None, lock_held=False):
+        self.lock_held = lock_held
         self.paths, self.registry = paths, registry
         self.journal = paths.state_root / JOURNAL_NAME
         self.projection = projection or OperatorProjectionService(paths, registry)
@@ -128,7 +129,7 @@ class InstanceUpgradeService:
     def apply(self, reviewed, expected_fingerprint):
         mcp = reviewed.get('schema_version') == 2
         _, prefix, _ = self.target(mcp=mcp)
-        maintenance = Maintenance(self.paths.account_home, prefix)
+        maintenance = Maintenance(self.paths.account_home, prefix, lock_held=self.lock_held)
         try:
             with maintenance.locked():
                 with maintenance.quiescent_instances([d.instance_id.value for d in self.registry.list()]):
@@ -169,7 +170,7 @@ class InstanceUpgradeService:
         if state['target_root'] != str(defaults.distribution_root) or state['prefix'] != str(prefix):
             self.blocked('resume instance upgrade using its recorded immutable target release')
         try:
-            with Maintenance(self.paths.account_home, prefix).locked():
+            with Maintenance(self.paths.account_home, prefix, lock_held=self.lock_held).locked():
                 self.target(mcp=mcp)
                 # Re-read under the lock: another recovery may have advanced it.
                 state = read_upgrade(self.journal)

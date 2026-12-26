@@ -15,6 +15,7 @@ Usage: workspace-mcp-manager-upgrade [options]
 
 Options:
   --check                Check remote production release availability only
+  --non-interactive      Run without a prompt (default without a terminal)
   --configure            Launch installed TUI after a successful upgrade/NOOP
   --account-home PATH    Target account home (default: $HOME)
   --prefix PATH          Install prefix (default: <account-home>/.local)
@@ -45,6 +46,7 @@ ACCOUNT_HOME=${HOME:-}
 PREFIX=""
 CHECK=false
 CONFIGURE=false
+INTERACTIVE=auto
 QUALIFICATION=false
 QUALIFICATION_ARTIFACT_DIR=""
 QUALIFICATION_FAILPOINT=""
@@ -62,6 +64,7 @@ for ((validation_index=0; validation_index<${#validation_args[@]}; validation_in
 done
 while (($#)); do
   case "$1" in
+    --non-interactive) INTERACTIVE=false; shift ;;
     --check) CHECK=true; shift ;;
     --configure) CONFIGURE=true; shift ;;
     --account-home) (($#>=2)) || die "--account-home requires a path"; ACCOUNT_HOME=$2; shift 2 ;;
@@ -96,6 +99,12 @@ else
   # Recovery is deliberately the only old-release mutation before acquisition.
   bash "$LOCAL_INSTALLER" --recover-only "${local_args[@]}" >/dev/null \
     || die "local distribution recovery failed"
+  # Use the same acquisition, review and installation path as Setup.
+  setup="$SCRIPT_DIR/setup.sh"
+  [[ -f "$setup" ]] || setup="$SCRIPT_DIR/../bootstrap.sh"
+  args=(--non-interactive "${validation_args[@]}")
+  if [[ "$INTERACTIVE" == auto && -t 0 && -t 1 ]]; then args+=(--review); fi
+  exec bash "$setup" "${args[@]}"
 fi
 
 for command in bash git mktemp rm mkdir realpath; do require_command "$command"; done
@@ -158,23 +167,3 @@ print(json.dumps({
 PY
   exit 0
 fi
-
-acquire_bootstrap_python "$CHECKOUT" "$TMP_ROOT"
-
-args=(
-  --upgrade
-  --repo "$CHECKOUT"
-  --account-home "$ACCOUNT_HOME"
-  --repository "$REPOSITORY"
-  --release-ref "$RELEASE_REF"
-  --release-commit "$COMMIT"
-)
-[[ -z "$PREFIX" ]] || args+=(--prefix "$PREFIX")
-$CONFIGURE && args+=(--configure)
-if $QUALIFICATION; then
-  args+=(--qualification)
-  [[ -z "$QUALIFICATION_ARTIFACT_DIR" ]] || args+=(--qualification-artifact-dir "$QUALIFICATION_ARTIFACT_DIR")
-  [[ -z "$QUALIFICATION_FAILPOINT" ]] || args+=(--qualification-failpoint "$QUALIFICATION_FAILPOINT")
-fi
-
-bash "$CHECKOUT/scripts/install.sh" "${args[@]}"

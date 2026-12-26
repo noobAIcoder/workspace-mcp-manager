@@ -341,6 +341,11 @@ stable_entrypoints_standalone_valid() {
   for name in workspace-mcp-manager workspace-mcp-manager-tui workspace-mcp-reboot workspace-mcp-manager-upgrade; do
     entrypoint_exact "$name" || return 1
   done
+  if [[ -L "$TOOLKIT_ROOT/current/bin/coding-tools-mcp" ]]; then
+    for name in coding-tools-mcp tunnel-client; do
+      entrypoint_exact "$name" && [[ -x "$PREFIX/bin/$name" ]] || return 1
+    done
+  fi
   return 0
 }
 
@@ -799,6 +804,8 @@ provision_manager() {
   [[ "$output" == "8.2.8" ]] || die "TUI runtime identity mismatch: $output"
   write_manager_wrappers "$stage" "$final"
   write_setup_wrapper "$stage" "$final"
+  ln -s ../runtimes/coding-tools-mcp/bin/coding-tools-mcp "$stage/bin/coding-tools-mcp"
+  ln -s ../runtimes/tunnel-client/tunnel-client "$stage/bin/tunnel-client"
 }
 
 provision_coding_tools() {
@@ -1139,7 +1146,7 @@ remove_transaction_entrypoints() {
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
     case "$name" in
-      workspace-mcp-manager|workspace-mcp-manager-tui|workspace-mcp-reboot|workspace-mcp-manager-upgrade) ;;
+      workspace-mcp-manager|workspace-mcp-manager-tui|workspace-mcp-reboot|workspace-mcp-manager-upgrade|coding-tools-mcp|tunnel-client) ;;
       *) die "journal contains unsafe entrypoint name" ;;
     esac
     path="$PREFIX/bin/$name"; expected=$(expected_entrypoint_target "$name")
@@ -1259,7 +1266,9 @@ recover_transaction() {
 ensure_stable_entrypoints_postcommit() {
   ensure_setup_entrypoint
   local name path expected
-  for name in workspace-mcp-manager workspace-mcp-manager-tui workspace-mcp-reboot workspace-mcp-manager-upgrade; do
+  local commands=(workspace-mcp-manager workspace-mcp-manager-tui workspace-mcp-reboot workspace-mcp-manager-upgrade)
+  if [[ -L "$TOOLKIT_ROOT/current/bin/coding-tools-mcp" ]]; then commands+=(coding-tools-mcp tunnel-client); fi
+  for name in "${commands[@]}"; do
     path="$PREFIX/bin/$name"; expected=$(expected_entrypoint_target "$name")
     if entrypoint_exact "$name"; then
       continue
@@ -1273,7 +1282,7 @@ ensure_stable_entrypoints_postcommit() {
 
 prepare_stable_entrypoints_precommit() {
   local name path expected
-  for name in workspace-mcp-manager workspace-mcp-manager-tui workspace-mcp-reboot workspace-mcp-manager-upgrade; do
+  for name in workspace-mcp-manager workspace-mcp-manager-tui workspace-mcp-reboot workspace-mcp-manager-upgrade coding-tools-mcp tunnel-client; do
     path="$PREFIX/bin/$name"; expected=$(expected_entrypoint_target "$name")
     if entrypoint_exact "$name"; then
       continue
@@ -1352,7 +1361,7 @@ check_active_authority() {
 
 check_report() {
   local classification=$1 recovery_required=$2 candidate_known=$3 candidate_id=$4 installed_id=$5 install_required=$6 upgrade_required=$7 receipt_ok=$8 instances_valid=$9
-  "$BOOTSTRAP_PYTHON" - "$classification" "$recovery_required" "$candidate_known" "$candidate_id" "$installed_id" "$install_required" "$upgrade_required" "$receipt_ok" "$INSTANCE_COUNT" "$instances_valid" "${10:-}" "${11:-}" "${12:-}" "${13:-}" <<'PY'
+  "$BOOTSTRAP_PYTHON" - "$classification" "$recovery_required" "$candidate_known" "$candidate_id" "$installed_id" "$install_required" "$upgrade_required" "$receipt_ok" "$INSTANCE_COUNT" "$instances_valid" "${10:-}" "${11:-}" "${12:-}" "${13:-}" "${workflow:-}" <<'PY'
 import json,sys
 classification,recovery,candidate_known,candidate_id,installed_id,install_required,upgrade_required,receipt_ok,count,instances_valid=sys.argv[1:11]
 def b(v): return v=="true"
@@ -1373,13 +1382,15 @@ payload={
  "instance_count":int(count),
  "instances_valid":b(instances_valid),
 }
+if sys.argv[15]:
+    payload["workflow"]=json.loads(sys.argv[15])
 print(json.dumps(payload,sort_keys=True,separators=(",",":")))
 PY
 }
 
 run_check() {
   local classification recovery_required=false candidate_known=false candidate_id="" installed_id="" install_required=false upgrade_required=unknown receipt_ok=unknown target release
-  local installed_product_version="" candidate_product_version="" installed_components="" candidate_components=""
+  local workflow="" installed_product_version="" candidate_product_version="" installed_components="" candidate_components=""
   if [[ -e "$STATE_ROOT/maintenance-transaction.json" || -L "$STATE_ROOT/maintenance-transaction.json" || -e "$STATE_ROOT/distribution-transaction.json" || -L "$STATE_ROOT/distribution-transaction.json" || -e "$STATE_ROOT/instance-upgrade.json" || -L "$STATE_ROOT/instance-upgrade.json" ]] || compgen -G "$STATE_ROOT/imports/*.json" >/dev/null; then recovery_required=true; fi
   classification=$(classify_ownership_for_check)
   if [[ "$classification" == standalone_distribution ]]; then
@@ -1414,26 +1425,23 @@ run_check() {
       *) install_required=false; upgrade_required=unknown ;;
     esac
   fi
+  if $candidate_known && ! $recovery_required && $INSTANCES_VALID; then
+    workflow=$(MAINTENANCE_TARGET="$candidate_id" maintenance_run review) || { printf '%s\n' "$workflow"; exit 2; }
+  fi
   check_report "$classification" "$recovery_required" "$candidate_known" "$candidate_id" "$installed_id" "$install_required" "$upgrade_required" "$receipt_ok" "$INSTANCES_VALID" "$installed_product_version" "$candidate_product_version" "$installed_components" "$candidate_components"
   [[ "$classification" != foreign_or_ambiguous && "$INSTANCES_VALID" == true ]]
 }
 
-success_report() {
-  local action=$1 release=$2
-  "$BOOTSTRAP_PYTHON" - "$action" "$release/install.json" "$STATE_ROOT/distribution.json" <<'PY'
-import json,sys
-action=sys.argv[1]
-install=json.load(open(sys.argv[2],encoding="utf-8"))
-payload={
- "ok":True,
- "action":action,
- "distribution_id":install["distribution_id"],
- "release_commit":install["release_commit"],
- "product_version":install["product_version"],
- "receipt":sys.argv[3],
-}
-print(json.dumps(payload,sort_keys=True,separators=(",",":")))
-PY
+finish_installation() {
+  # The current selector and receipt are durable. Run the remaining work
+  # with the new interpreter and services while retaining the account lock.
+  BOOTSTRAP_PYTHON="$FINAL_RELEASE/runtimes/python/bin/python3"
+  export WORKSPACE_MCP_BOOTSTRAP_PYTHON="$BOOTSTRAP_PYTHON"
+  SCRIPT_DIR="$FINAL_RELEASE/distribution"
+  MAINTENANCE_TARGET="$DIST_ID" MAINTENANCE_OPERATION="$1" CONFIRMATION="$WORKFLOW_FINGERPRINT" maintenance_run finish
+  release_mutation_lock
+  if $CONFIGURE; then exec "$PREFIX/bin/workspace-mcp-manager-tui"; fi
+  exit 0
 }
 
 acquire_mutation_lock() {
@@ -1586,7 +1594,7 @@ PYFINGERPRINT
 
 enforce_setup_preview() {
   [[ -n "$EXPECTED_SETUP_FINGERPRINT" ]] || return 0
-  [[ "$(installation_state_fingerprint)" == "$EXPECTED_SETUP_FINGERPRINT" ]] \
+  [[ "$(installation_state_fingerprint)" == "${EXPECTED_SETUP_FINGERPRINT%%:*}" ]] \
     || die "installation state changed after preview; inspect again"
 }
 
@@ -1652,10 +1660,26 @@ if ! $RECOVER_ONLY && [[ -z "$RELEASE_COMMIT" ]]; then
 fi
 for command in flock sha256sum stat find sort grep awk cat cp mv ln readlink chmod dirname date; do require_command "$command"; done
 acquire_mutation_lock
-[[ ! -e "$STATE_ROOT/instance-upgrade.json" && ! -L "$STATE_ROOT/instance-upgrade.json" ]] || die "resume the pending instance upgrade through Setup Maintenance first"
 enforce_setup_preview
+if [[ -e "$STATE_ROOT/instance-upgrade.json" || -L "$STATE_ROOT/instance-upgrade.json" ]]; then
+  [[ -z "$EXPECTED_SETUP_FINGERPRINT" ]] || die "pending instance work changed after review"
+  [[ "$(classify_ownership)" == standalone_distribution ]] || die "cannot establish instance recovery authority"
+  active="$TOOLKIT_ROOT/$(current_target)"
+  receipt_consistent_with_release "$active" || die "instance recovery requires a verified active receipt"
+  if [[ -L "$active/bin/coding-tools-mcp" ]]; then
+    if recovered=$(BOOTSTRAP_PYTHON="$active/runtimes/python/bin/python3" SCRIPT_DIR="$active/distribution" maintenance_run resume); then :
+    else printf '%s\n' "$recovered"; exit 2; fi
+  else
+    # Older releases take their own account lock in the public recovery worker.
+    release_mutation_lock
+    "$active/bin/workspace-mcp-manager" instance upgrade recover >&2 || die "instance recovery did not complete"
+    acquire_mutation_lock
+  fi
+  [[ ! -e "$STATE_ROOT/instance-upgrade.json" && ! -L "$STATE_ROOT/instance-upgrade.json" ]] || die "instance recovery is incomplete"
+  RECOVERY_RESULT=instances_recovered
+fi
 if [[ -e "$STATE_ROOT/maintenance-transaction.json" || -L "$STATE_ROOT/maintenance-transaction.json" ]] || compgen -G "$STATE_ROOT/imports/*.json" >/dev/null; then
-  $RECOVER_ONLY || die "recover the pending maintenance transaction first"
+  [[ -z "$EXPECTED_SETUP_FINGERPRINT" ]] || die "pending maintenance changed after review"
   [[ ! -e "$STATE_ROOT/distribution-transaction.json" && ! -L "$STATE_ROOT/distribution-transaction.json" ]] || die "overlapping distribution and maintenance journals require inspection"
   if MAINTENANCE_RECOVERY_RESULT=$(maintenance_run recover); then :
   else printf '%s\n' "$MAINTENANCE_RECOVERY_RESULT"; exit 2; fi
@@ -1699,16 +1723,18 @@ if legacy_reboot_entrypoint; then LEGACY_REBOOT_TARGET=$(readlink -- "$PREFIX/bi
 [[ "$PREVIOUS_CLASSIFICATION" != foreign_or_ambiguous ]] || die "foreign or ambiguous distribution ownership blocks installation"
 PREVIOUS_CURRENT=$(current_target || true)
 PREVIOUS_RECEIPT_ID=$(receipt_distribution_id || true)
+review=$(MAINTENANCE_TARGET="$DIST_ID" maintenance_run review) || { printf '%s\n' "$review"; exit 2; }
+WORKFLOW_FINGERPRINT=$("$BOOTSTRAP_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])' <<<"$review")
+if [[ "$EXPECTED_SETUP_FINGERPRINT" == *:* && "${EXPECTED_SETUP_FINGERPRINT#*:}" != "$WORKFLOW_FINGERPRINT" ]]; then
+  die "migration or cleanup changed after preview; inspect again"
+fi
 
 if [[ "$PREVIOUS_CLASSIFICATION" == standalone_distribution && "$PREVIOUS_CURRENT" == "releases/$DIST_ID" ]]; then
   release_validate "$FINAL_RELEASE" "$RELEASE_COMMIT" || die "current immutable release is corrupt"
   validate_release_runtime "$FINAL_RELEASE"
   validate_declarations_release "$FINAL_RELEASE" || die "current release cannot parse existing declarations: $VALIDATION_ERROR"
   if receipt_consistent_with_release "$FINAL_RELEASE" && stable_entrypoints_standalone_valid; then
-    release_mutation_lock
-    success_report "noop" "$FINAL_RELEASE"
-    if $CONFIGURE; then exec "$PREFIX/bin/workspace-mcp-manager-tui"; fi
-    exit 0
+    finish_installation noop
   fi
 fi
 
@@ -1763,9 +1789,4 @@ receipt_consistent_with_release "$FINAL_RELEASE" || die "published receipt does 
 maybe_failpoint before_journal_resolution
 resolve_journal
 IN_MUTATION=false
-release_mutation_lock
-
-success_report "$OPERATION" "$FINAL_RELEASE"
-if $CONFIGURE; then
-  exec "$PREFIX/bin/workspace-mcp-manager-tui"
-fi
+finish_installation "$OPERATION"

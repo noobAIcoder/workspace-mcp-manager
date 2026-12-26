@@ -585,11 +585,11 @@ class DistributionTransactionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = DistributionFixture(Path(directory))
             first = fixture.run()
-            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
             receipt = fixture.home / ".local/state/workspace-mcp-manager/distribution.json"
             before = receipt.read_bytes()
             second = fixture.run()
-            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
             self.assertEqual(json.loads(second.stdout)["action"], "noop")
             self.assertEqual(receipt.read_bytes(), before)
 
@@ -630,7 +630,7 @@ class DistributionTransactionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = DistributionFixture(Path(directory))
             first = fixture.run()
-            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
             checked = fixture.run("--check", commit=B_COMMIT)
             self.assertEqual(checked.returncode, 0, checked.stderr)
             candidate = json.loads(checked.stdout)
@@ -638,7 +638,7 @@ class DistributionTransactionTests(unittest.TestCase):
             self.assertEqual(candidate["candidate_product_version"], "0.2.0")
             self.assertTrue(candidate["upgrade_required"], "release identity determines upgrades even when product versions match")
             second = fixture.run("--upgrade", commit=B_COMMIT)
-            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
             self.assertEqual(json.loads(second.stdout)["action"], "upgrade")
             self.assertEqual(fixture.current_target(), f"releases/dist-{B_COMMIT}")
             releases = fixture.prefix / "lib/workspace-mcp-manager/releases"
@@ -1087,7 +1087,7 @@ HostApplyService._qualify = fixture_check
                 str(fixture.artifacts),
             ]
             first = subprocess.run(base, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False, env=env, timeout=60)
-            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
             a_sha = json.loads(first.stdout)["release_commit"]
 
             marker = source / "qualification-b.txt"
