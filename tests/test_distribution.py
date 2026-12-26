@@ -1083,8 +1083,22 @@ HostApplyService._qualify = fixture_check
                 item['tunnel']['binary'] = str((prefix / 'bin/tunnel-client').resolve(strict=True))
                 self.assertEqual(json.loads((declaration.parent / (iid + '.json')).read_text()),
                                  DesiredInstance.from_dict(item).to_dict())
+            # Interrupt after the last durable completion and before journal
+            # removal. Inspection must leave it for the installed command.
+            state = home / '.local/state/workspace-mcp-manager'
+            journal = state / 'instance-upgrade.json'
+            [record] = [p for p in (state / 'backups').glob('instance-upgrade-*/result.json')
+                        if json.loads(p.read_text())['status'] == 'completed']
+            shutil.copy2(record, journal)
+            check = subprocess.run(['bash', fixture.current / 'distribution/install.sh',
+                                    '--check', '--account-home', home], env=env,
+                                   capture_output=True, text=True, timeout=30)
+            self.assertEqual(check.returncode, 0, check.stderr)
+            self.assertTrue(json.loads(check.stdout)['recovery_required'])
+            self.assertEqual(journal.read_bytes(), record.read_bytes())
             again = run(prefix / 'bin/workspace-mcp-manager-upgrade')
             self.assertEqual(again.returncode, 0, again.stderr + again.stdout)
+            self.assertFalse(journal.exists())
             self.assertEqual(json.loads(again.stdout)['action'], 'noop')
             self.assertEqual(sum(not s.startswith('checked') for s in events.read_text().splitlines()), 10)
 
