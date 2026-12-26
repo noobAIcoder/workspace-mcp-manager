@@ -135,3 +135,99 @@ The historical schema 4 contract remains scoped to that generation.
   and tests/verify_mcp.py --postgres where available. Historical runs do not
   certify this revision. Report missing live hosts, deployment evidence and
   production channel status independently.
+
+### Implementation and validation for revision 3
+
+The implementation uses the distribution, instance and maintenance transactions
+that already exist. The sole installer runs migration and retirement with the
+activated release. The same path handles a current target. The upgrade command
+and Setup use the same acquisition and review. The two stable runtime links
+follow the selector. Each instance pins its own immutable paths.
+
+The old Setup menu in `7065e61` still reads the result with its original
+interpreter. Its upgrade returns the migration phase with cleanup pending.
+A worker from the activated release waits up to five minutes for that parent
+to exit. It reacquires the account lock and rechecks the review and references.
+Only the worker can then report `stage=verified`. A timeout or interruption
+leaves the active distribution usable. Repeat Install or upgrade to finish.
+Independent processes that refer to the old release still block removal.
+
+| Commit | Change |
+|---|---|
+| `ec02e5d` | Updated the specification and registry before changing behavior. |
+| `2f1edd6` | Added failing workflow and retirement tests. |
+| `a5dbd46` | Reused the maintenance journal for interrupted removal. Preserved schema 2 toolkits in the private backup. |
+| `cba090f` | Coordinated activation, serial migration, verification, cleanup and retry. |
+| `f0fcdaf` | Reproduced old Setup references, unrelated deployment drift and a lost custom prefix. |
+| `afd842b` | Handled old launchers and verified the deployed plan and target. |
+| `7eccd54` | Updated the two-runtime preview fixture and synchronized terminal navigation tests. |
+| `5ebf47d` | Kept guided preparation accessible through Maintenance and updated operator instructions. |
+| `0c5ba46` | Verified interruption after the last switch and recovery through the installed command. |
+
+The original six regression cases failed before implementation. Additional
+tests reproduced the missing review, obsolete Setup reference, drift, custom
+prefix and guided preparation failures. The following runs overlap.
+
+* The distribution tests passed all nine transaction interruption boundaries,
+  a fresh install and three upgrades, including stable links and one release
+  after every switch. Protected references prevented deletion. Retrying the
+  current target removed the obsolete release. A changed quarantine blocked
+  recovery until the recorded contents were restored.
+* A separate disposable x86-64 Linux home used the real locked packages
+  with simulated platform and systemd checks. The fresh source snapshot
+  `5636cb2` upgraded to snapshot `5a3973d`, then Git commits `7eccd54` and
+  `5ebf47d`. Each result reached `stage=verified`. Each upgrade removed
+  its exact predecessor. The final inventory contained one release. The
+  stable commands resolved inside it and the receipt matched its manifest.
+* The installed Setup test exercised eight declarations with simulated host
+  observation and service control. It used one confirmation. Failure on the
+  fourth switch restored only that instance. The first three stayed migrated.
+  The retry switched the remaining declarations and left the eighth stopped.
+  A separate absent declaration stayed undeployed. A read-only check left
+  the completed migration journal intact. The installed upgrade command
+  resumed it without another restart. Both real `7065e61` launch scripts
+  also passed against disposable fixture artifacts.
+* On native Ubuntu 24.04 aarch64, kernel `6.8.12-1021-tegra`, the disposable
+  qualification script passed at `5ebf47d7aa6eb1f3c6421ca0fa6de47c2b95a77a`.
+  It checked the exact Git source, package integrity, receipt, stable commands,
+  managed MCP, read-only inspection, reinstall and installed upgrade with
+  no change. At `7eccd54` the suite excluding `test_distribution.py` ran
+  585 tests with 580 passes and five skips. A second run at that commit
+  passed 27 distribution tests. Six cases that need process inspection ran
+  successfully in the x86-64 fixtures across the development commits.
+  The 40 Setup, guided host and bootstrap Python tests passed after the
+  menu adjustment. These are separate runs, with no single live fleet run.
+* Both platform locks, the pinned wheel, dependency locks and the diagnostics,
+  Landlock and retention patches are unchanged. The four portable MCP checks
+  passed on both architectures.
+
+### Live qualification still required
+
+* The Manager connector reached `jetson-one`. Its original checkout remained
+  clean at `3889428`. In a disposable installation, the actual `7065e61`
+  Setup activated `7eccd54`. Process inspection returned permission denied
+  for `/proc`. Cleanup reported failure and preserved both releases. The
+  installed upgrade command encountered the same restriction on an earlier
+  run. The disposable test directories were removed.
+* The Jetson PostgreSQL test stopped at `id -un` before cluster creation.
+  The x86-64 sandbox lacks the required Landlock facility. Live isolation,
+  the PostgreSQL 17 private Unix socket query, disabled TCP, shutdown and
+  cluster removal remain unverified for this revision.
+* ManagerQual returned an internal connector error. The operator identified
+  WSL at `7065e61` with seven running instances and `manager-qual` stopped.
+  No operator instances were started, restarted, migrated or removed.
+  WSL2 Ubuntu 24.04 x86-64 and native Ubuntu 22.04 ARM64 remain untested
+  live. The full change-of-release sequence and eight real services still
+  need qualification on disposable supported hosts.
+* GitHub and Git ref lookup found no `release` branch. Do not promote until
+  the pending live checks pass on the exact candidate.
+
+Use the [installation and verification commands](../README.md#standalone-installation-and-upgrade)
+from an independent terminal. The following command repeats the fresh,
+read-only and unchanged-target checks in a temporary account directory.
+It leaves the operator installation in place. Use a disposable host with
+service control for the separate migration and PostgreSQL checks.
+
+```sh
+RELEASE_REF=5ebf47d7aa6eb1f3c6421ca0fa6de47c2b95a77a bash scripts/qualify_distribution_wsl.sh
+```
