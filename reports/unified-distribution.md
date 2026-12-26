@@ -91,3 +91,47 @@ The Linux maintenance and migration run passed 118 tests including real
 locked wheels. The Ubuntu ARM64 regression run passed 186 with two skips.
 Live WSL removal remains an operator step. Both review and apply can run
 through scripts/install.sh from the same fixed checkout, without activation.
+
+## Single installation workflow
+
+The operator requested implementation on main from 3889428 with 7065e61 as
+the WSL compatibility baseline. The goal is one verified active distribution
+after each successful run. Keep the locked packages, three patches, host
+reconciler and existing journals. Do not touch operator deployments or promote
+a release. The repository has no REPO_INFO index. The registry, source, tests
+and distribution specification supply the relevant context.
+
+### TODO_SDD
+
+Use the operator's superseding instructions for acceptance of revision 3.
+Check the following changes together before tests and implementation.
+
+| Target in specs/standalone-distribution.md | Conflict and change | Observable condition |
+|---|---|---|
+| Unified distribution, layout, DIST-07/08 | Activation alone leaves old paths. Delegate serial migration after the switch and expose stable commands. | Only the two declaration paths change. Running services pass checks before the next switch. Stopped and absent intent survives. |
+| DIST-16, transaction and maintenance | Previous-release retention and manual pruning prevent convergence. Retire only proven obsolete programs. | One distribution remains. Failed migration stops cleanup. An interrupted removal is recoverable. |
+| Setup, local checkout and acquisition | Separate actions, repeated confirmation and the current-release shortcut leave work outstanding. | One review covers restarts and cleanup. Setup and automation use the target installer. Repetition finishes outstanding work. |
+| Qualification | A single upgrade does not establish convergence. | Check three upgrades, the eight-instance profile, failure and retry, isolation and PostgreSQL 17. |
+
+P15 already delegates this scope. Preserve other contracts including explicit
+maintenance, import, read-only inspection and promotion. Align the registry and
+operator guidance. Report actual host coverage separately from fixture evidence.
+
+### TODO_TDD
+
+Revision 3 implements the operator's instructions. The review covered the
+transaction, preview, retention, recovery, import and qualification sections.
+The historical schema 4 contract remains scoped to that generation.
+
+* Replace obsolete expectations of retained inactive distributions and
+  unchanged runtime references in test_distribution. Exercise the installed
+  command and Setup, one review, three switches, stable links, foreign
+  collisions and a current-target retry. Check the receipt and final inventory.
+* Reuse instance_upgrade, setup_maintenance and managed_mcp tests for drift,
+  stopped and absent intent, restart evidence, rollback, reference checks,
+  ownership, patches and isolation. Add a seven-running, one-stopped workflow
+  and interruption during quarantine removal. No RED exception is needed.
+* Run the affected tests and full regression. Requalify with locked artifacts
+  and tests/verify_mcp.py --postgres where available. Historical runs do not
+  certify this revision. Report missing live hosts, deployment evidence and
+  production channel status independently.

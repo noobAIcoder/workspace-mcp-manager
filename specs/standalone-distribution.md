@@ -7,7 +7,7 @@ and GitHub release-channel promotion for `workspace-mcp-manager`. It supersedes
 only the shared-toolkit installer portion of P15. P15 remains authoritative for
 developer-tool audit/provisioning unrelated to distribution installation.
 
-## Unified distribution, revision 2
+## Unified distribution, revision 3
 
 This section takes precedence for new installations and upgrades. Existing
 unpatched schema 3 and Manager-only schema 4 releases MUST remain readable
@@ -27,11 +27,20 @@ for inspection, migration and recovery.
    and qualify each changed instance before continuing. It MUST reject
    unrelated changes, restore a failed switch and support interrupted
    recovery without repeating completed switches.
-4. Explicit reviewed maintenance MUST remove only verified inactive releases
-   and superseded Manager-owned MCP builds. It MUST require migration to
-   the active bundle, check health and references, recheck the review under
-   lock and fail closed on drift, pending operations or incomplete inspection.
-   External tools, profiles, workspaces, credentials and data MUST survive.
+4. One installation request MUST coordinate recovery, candidate validation,
+   review, activation, serial migration, verification and cleanup. The
+   installer MUST run the last stages with the verified target release.
+   It MUST also run them for an already-current target. It MUST use the
+   existing instance and maintenance services under account serialization.
+   It MUST NOT require a separate migration or cleanup command.
+5. Before removal, verify health, immutable runtime paths, ownership and
+   references. Recheck the reviewed state under lock. Incomplete inspection,
+   drift or uncertainty MUST block unsafe changes. Preserve independent
+   software, workspaces, credentials, profiles, isolation and data.
+6. Report success only after verifying the selector, manifest, receipt,
+   command links, instance state and absence of outstanding retirement work.
+   An incomplete result MUST identify the failed stage and committed work.
+   A retry MUST skip completed switches and finish remaining work.
 
 ## Historical Manager-only releases (managed Coding Tools MCP, revision 1)
 
@@ -118,9 +127,10 @@ MUST NOT redirect the production channel.
 
 Stable manager commands MUST target `current/bin/<name>` and MUST NOT identify an
 individual release. The setup maintenance command uses the retained-release
-anchor defined in the interactive setup contract below. Bundled `coding-tools-mcp`, `tunnel-client`, and `uv` remain
-private to the immutable distribution; distribution installation MUST NOT adopt
-or replace equivalent host-level tooling.
+anchor defined in the interactive setup contract below. Stable
+`coding-tools-mcp` and `tunnel-client` command links MUST select the active
+bundle through `current`. The installer MUST NOT replace independent commands.
+It MUST reject a collision before activation. The bundled uv stays private.
 
 ## Normative invariants
 
@@ -173,16 +183,16 @@ Foreign, malformed, mixed, partial, or ambiguous resources MUST NOT be adopted,
 overwritten, repaired, or re-owned automatically. Only explicitly recognized
 predecessor state MAY be migrated.
 
-### DIST-07 — Installation does not manage instances
+### DIST-07 — Instance authority
 
-Distribution operations MUST NOT modify declarations/generated resources, apply
-or reconcile instances, change service state, change Git/GitHub configuration,
-or change credentials/tunnel profiles. Declaration compatibility checks are
-read-only.
+Activation MUST NOT change deployments. After activation the installer MUST
+delegate changes to the instance upgrade service and normal reconciler.
+They MUST preserve unrelated settings, Git configuration and credentials.
 
-### DIST-08 — Existing runtime paths remain stable
+### DIST-08 — Immutable instance paths
 
-Install/upgrade MUST NOT rewrite existing instance runtime paths or declarations.
+The workflow MUST update both runtime paths for all managed declarations,
+including custom paths. It MUST NOT store a moving command link in a declaration.
 
 ### DIST-09 — Executing-release runtime authority
 
@@ -228,9 +238,12 @@ require no network acquisition.
 
 ### DIST-16 — Retention
 
-The immediately previous distribution and every distribution referenced by an
-existing declaration MUST be retained. Automatic release garbage collection is
-out of scope.
+Retain side-by-side distributions only for upgrade or recovery. After a
+successful migration, remove verified inactive distributions and superseded
+Manager-owned MCP environments. Preserve historical schema 2 toolkit contents
+in a private backup. Never delete an unverified or referenced program.
+Cleanup failure MUST preserve the active deployments and permit retry.
+Interrupted quarantine deletion MUST validate remaining contents before retry.
 
 ### DIST-17 — Exact promotion
 
@@ -336,6 +349,14 @@ receipt/provenance, instance preservation, immutable runtime selection, exact
 Git acquisition, exact-main qualification, exact-SHA release promotion, public
 release bootstrap, installed local upgrade, and full manager regression.
 
+Use disposable installations on supported WSL2 and native ARM64 profiles.
+Verify clean installation and three consecutive upgrades including installed
+Setup, one complete distribution after each run, idempotency, interruption
+and retry. Exercise seven running instances and one intentionally stopped
+instance, absent intent and arbitrary counts. Verify all patches and isolation.
+Run PostgreSQL 17 through managed MCP in a temporary cluster with Unix
+sockets only. Verify disabled TCP, a successful query, shutdown and cleanup.
+
 No PASS may be claimed for an unexecuted check or transport timeout.
 
 ## Interactive setup and deliberate maintenance (2026-10-17)
@@ -343,12 +364,10 @@ No PASS may be claimed for an unexecuted check or transport timeout.
 The accepted setup-menu plan adds a Bash numbered menu, available from bootstrap
 and the installed `workspace-mcp-manager-setup` command. Interactive terminals
 open it by default. Automation explicitly selects `--non-interactive`;
-existing upgrade CLI behavior remains unchanged. Existing target-home/prefix
+the installed upgrade command MUST support unattended use. Existing target-home/prefix
 options remain available without an interactive settings editor.
 
-Menu opening MUST inspect local state without network acquisition or persistent
-mutation. Actions are install/update/recognized migration, remote availability,
-local recovery, retained-release rollback, uninstall, open manager, and exit.
+Menu opening MUST inspect local state without acquisition or mutation.
 Unavailable actions MUST explain why. All changes require inspect, preview,
 confirmation (default Cancel), execution, and a refreshed result. EOF cancels;
 progress reports phases rather than speculative percentages.
@@ -362,13 +381,11 @@ Failed or unknown inspection MUST NOT be represented as absence, zero configured
 instances, or a healthy installation. Release identity, not product-version
 equality, determines whether a release is already current.
 
-The numbered root choices are: 1 install/upgrade/check for manager updates
-(state-dependent wording), 2 open instance manager, 3 maintenance, 4 installation
-details, and 5 import legacy toolkit instances only when detected. Choice 0 or
-blank exits. Unavailable actions MUST explain why and MUST NOT execute.
-Maintenance groups recovery, restoring a previous manager version, and uninstall.
-Restore selection MUST exclude the active release and historical predecessors.
-Subpages MUST offer 0 or blank for Back/Cancel; EOF exits safely throughout.
+Setup MUST offer one **Install or upgrade** operation. Retain instance
+management, Maintenance, installation details and conditional legacy import.
+Maintenance MUST retain recovery, rollback and uninstall. Restore selection
+MUST exclude the active release and historical predecessors. Blank or 0
+cancels a selection. EOF MUST exit safely.
 
 Manager predecessor upgrading MUST be distinguished from importing legacy
 toolkit instances. Guided tasks explain their effects before inspection and
@@ -417,8 +434,7 @@ converges forward by removing only exact owned entry points, the install receipt
 and validated quarantine contents. Protected backups, user configuration,
 credentials, workspaces, and logs survive. Recovery and uninstall require no
 network access. Old installation journals remain supported; maintenance
-journals are distinct and validated before use. No automatic release pruning
-is introduced outside explicitly confirmed uninstall.
+journals are distinct and validated before use. DIST-16 governs retirement.
 
 Confirmed uninstall specializes DIST-16: after all deployments are absent,
 program releases may be removed despite references in preserved absent declaration
@@ -434,13 +450,13 @@ depend on a completed release or a surviving temporary acquisition directory.
 
 ### Full manager and instance upgrade
 
-Setup root choice 6 MUST offer upgrading the manager and all configured instances,
-separately from manager-only updates and legacy import. The manager stage uses
-normal pinned acquisition, review, confirmation, and distribution recovery. The
-instance stage uses the installed target release to produce a second preview and
-requires separate confirmation. Cancelling it MUST explain that instance runtimes
-are unchanged even if the manager stage committed. Already-current releases MUST
-still permit the instance refresh stage.
+Recover pending transactions before new work. Interactive installation MUST
+obtain one default-cancel confirmation after candidate inspection. Show the
+target, affected instances, expected restarts and proposed cleanup. Recheck
+the review before mutation. An explicit non-interactive request authorizes
+the same workflow. Read-only checks MUST NOT start recovery or migration.
+The handoff MUST allow cleanup when launched by installed Setup or upgrade,
+including predecessor versions. Independent processes MUST remain protected.
 
 Public manager operations are `instance upgrade preview --all`, `instance upgrade
 apply --preview PATH --expected-preview-fingerprint VALUE`, and `instance upgrade
@@ -449,8 +465,8 @@ verified executing distribution. Preview MUST cover all canonical declarations,
 original/candidate fingerprints, exact runtime-path replacements (including
 custom paths), lifecycle intent, restart policy, authoritative plans and blockers.
 Only MCP and tunnel binary paths change; other settings and credential references
-MUST be preserved. Present/running instances MUST reconcile and restart even for
-otherwise-NOOP plans; present/stopped instances MUST remain stopped. Absent
+MUST be preserved. Changed running instances MUST reconcile and restart as required.
+Current instances MUST skip restarts; present/stopped instances MUST remain stopped. Absent
 declarations receive new runtime references without deployment.
 
 Before changing an instance, apply MUST durably back up original declarations in
@@ -459,7 +475,7 @@ Its pinned target, original/candidate snapshots and fingerprints, restart policy
 and per-instance progress support deterministic recovery. Credentials stay in
 place and are not copied. Distribution maintenance and conflicting registry or
 lifecycle mutations MUST be excluded, with a narrowly scoped internal capability
-for the upgrade worker. Old releases and backups MUST be retained.
+for the upgrade worker. Keep backups. Retain old releases until DIST-16 permits cleanup.
 
 Instances are processed in lexical order. The first update, apply or verification
 failure stops further processing and reports completed, failed and remaining IDs.
@@ -468,10 +484,11 @@ recover/reconcile unfinished instance apply work, verify completed instances, an
 resume the remainder. Completed instances MUST NOT be restarted again by resume;
 unexpected drift blocks recovery. Durable applied evidence MUST distinguish an
 apply that committed immediately before interruption from one still incomplete.
-New explicitly confirmed refreshes always restart present/running instances.
-Offline setup status and Maintenance recovery MUST recognize the transaction
-while preserving Python 3.10 standard-library inspection. Codex/GitHub CLI upgrades,
-OS packages, legacy import, release pruning and whole-fleet rollback are excluded.
+At most one instance MAY restart at a time. On a failed switch restore and
+verify only that instance. Preserve completed migrations, halt the batch and
+skip cleanup. Keep a recoverable journal if restoration fails. Offline Setup
+and Maintenance MUST recognize pending operations with Python 3.10. Exclude
+OS and developer tool updates, legacy import and whole-fleet rollback.
 
 ### Setup inspection compatibility
 
@@ -540,10 +557,8 @@ a missing origin uses a canonical file URL. Local installation inputs MUST be ca
 provenance, integrity, reviewed-state, locking, and recovery checks remain
 authoritative. Account-home and prefix overrides MUST be preserved.
 
-Manager-only installs the complete pinned distribution without changing instance
-deployments. Update-all additionally uses the installed target's reviewed,
-sequential all-instance upgrade, including when the distribution is already
-current. Separately installed developer tools and OS packages remain excluded.
+Local installation MUST use the same full workflow as remote installation.
+Separately installed developer tools and OS packages remain excluded.
 
 ## Installer result and diagnostic handling
 
@@ -557,8 +572,7 @@ lock and identify the remote and local setup entry points. Acquisition frontends
 MUST terminate on interrupt or termination signals after temporary cleanup.
 # Guided fresh-system setup
 
-The numbered setup menu MUST retain existing numbers and add “7. Install and
-configure everything”, without a new bootstrap flag. Host preparation,
+Guided prerequisite preparation MUST remain available on a fresh host. Host preparation,
 distribution installation and instance configuration are separate stages.
 Configuration MUST run as the regular account, with account home and prefix
 matching the installed manager. Installation-only target overrides remain valid.
