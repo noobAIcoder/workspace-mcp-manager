@@ -36,7 +36,7 @@ class BootstrapPythonTests(unittest.TestCase):
                                     capture_output=True, env={**os.environ, 'WORKSPACE_MCP_BOOTSTRAP_PYTHON': '/bin/false'})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('Installation state: unknown', result.stdout)
-            self.assertIn('7. Install and configure everything', result.stdout)
+            self.assertIn('1. Install or upgrade', result.stdout)
 
     def test_runtime_failures_and_local_checks_prevent_extraction(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -305,7 +305,7 @@ setup_prepare_host() {
     setup_read confirmation || return 1
     [[ "$confirmation" == y || "$confirmation" == Y ]] || { printf 'Cancelled: prerequisites unchanged.\n'; return 1; }
     if ! sudo apt-get update || ! sudo apt-get install -- "${packages[@]}"; then
-      printf 'Prerequisite installation failed. Rerun option 7 after resolving the package error.\n'; return 1
+      printf 'Prerequisite installation failed. Rerun Install or upgrade after resolving the package error.\n'; return 1
     fi
   fi
   if declare -F select_bootstrap_python >/dev/null; then select_bootstrap_python 10 || return 1; fi
@@ -334,16 +334,16 @@ finally:
  if os.path.exists(name): os.unlink(name)
 PYWSL
       fi
-      printf 'Save your work, run wsl.exe --shutdown from Windows, reopen Ubuntu, and rerun option 7.\n'
+      printf 'Save your work, run wsl.exe --shutdown from Windows, reopen Ubuntu, and rerun Install or upgrade.\n'
     else
-      printf 'User systemd is unavailable. Log out and back into a regular user login session, then rerun option 7.\n'
+      printf 'User systemd is unavailable. Log out and back into a regular user login session, then rerun Install or upgrade.\n'
     fi
     return 1
   fi
 }
 
 setup_guided_task() {
-  printf '\nInstall and configure everything\nHost: '
+  printf '\nPrepare host and configure an instance\nHost: '
   if [[ -r /etc/os-release ]]; then
     ( . /etc/os-release; printf '%s ' "${PRETTY_NAME:-unknown}" )
   fi
@@ -370,8 +370,6 @@ setup_guided_run() {
   setup_supported_host || { printf 'Guided setup requires WSL Ubuntu 24.04 x86_64 or native Ubuntu 22.04/24.04 ARM64.\n'; return 0; }
   setup_prepare_host || return 0
   setup_inspect
-  if $pending; then setup_maintenance_task; setup_inspect; fi
-  $pending && { printf 'Setup incomplete: recovery is required.\n'; return 0; }
   if [[ -x "$PREFIX/bin/workspace-mcp-manager" ]] && "$PREFIX/bin/workspace-mcp-manager" instance import --help >/dev/null 2>&1; then
     identity=$("$PREFIX/bin/workspace-mcp-manager" instance import list) || { printf 'Cannot verify the installed manager target. Setup incomplete.\n'; return 0; }
     if ! python3 -c 'import json,pathlib,sys; p=json.load(sys.stdin); assert [pathlib.Path(p[k]).resolve() for k in ("account_home","manager_prefix")]==[pathlib.Path(x).resolve() for x in sys.argv[1:]]' "$ACCOUNT_HOME" "$PREFIX" <<<"$identity"; then
@@ -428,7 +426,7 @@ PYGUIDED
   )
   rm -f -- "$result_file"
   if [[ "$outcome" == verified ]]; then printf 'Setup verified: services, MCP initialization and tunnel readiness passed.\n'
-  else printf 'Setup %s. The manager remains installed; rerun option 7 to continue.\n' "$outcome"; fi
+  else printf 'Setup %s. The manager remains installed; return to guided configuration in Maintenance to continue.\n' "$outcome"; fi
 }
 
 setup_inspect() {
@@ -587,7 +585,7 @@ setup_install_task() {
   case "$ownership" in absent|recognized_existing|standalone_distribution) ;; *) printf 'Blocked: verify installation status in Installation details first.\n'; return 0 ;; esac
   if [[ -n "$LOCAL_REPO" ]]; then printf '\nInstall or upgrade from local checkout: %s\n' "$LOCAL_REPO"; fi
   setup_readiness
-  if ! $host_ready; then printf 'Blocked: installation prerequisites need attention.\n%s\n' "$readiness"; return 0; fi
+  if ! $host_ready; then printf 'Blocked: installation prerequisites need attention. Open Maintenance and select Prepare host and configure an instance.\n%s\n' "$readiness"; return 0; fi
   outcome_file=$(mktemp)
   local args=("${remote_args[@]}" --review --review-result-file "$outcome_file")
   if $CONFIGURE && [[ "$mode" == manager ]]; then args+=(--configure); fi
@@ -753,7 +751,7 @@ setup_maintenance_task() {
       rollback_count=$(python3 -c 'import json,sys; s=json.load(sys.stdin); print(sum(r["id"]!=s.get("current") for r in s.get("releases",[])))' <<<"$status")
       [[ "$rollback_count" != 0 ]] || rollback_reason=' (unavailable: no previous version retained)'
     fi
-    printf '2. Restore a previous manager version%s\n3. Uninstall manager%s\n4. Migrate instance runtimes\n5. Remove obsolete distributions\n0. Back\n\nChoice [0]: ' "$rollback_reason" "$reason"
+    printf '2. Restore a previous manager version%s\n3. Uninstall manager%s\n4. Migrate instance runtimes\n5. Remove obsolete distributions\n6. Prepare host and configure an instance\n0. Back\n\nChoice [0]: ' "$rollback_reason" "$reason"
     setup_read choice || return 0
     fi
     case "$choice" in
@@ -814,6 +812,7 @@ setup_maintenance_task() {
         ;;
       4) setup_migrate_instances; return 0 ;;
       5) setup_prune_task; return 0 ;;
+      6) setup_guided_task; return 0 ;;
       *) printf 'Choose one of the listed tasks.\n' ;;
     esac
   done
@@ -933,12 +932,12 @@ setup_menu() {
     if ! python3 -c 'import sys; raise SystemExit(sys.version_info < (3,10))' >/dev/null 2>&1; then
       printf '\nWorkspace MCP Manager — Setup\nInstallation state: unknown\n'
       printf 'Python >=3.10 is required for inspection. Guided setup reviews missing prerequisites.\n'
-      printf '7. Install and configure everything\n0. Exit\n\nChoice [0]: '
+      printf '1. Install or upgrade\n0. Exit\n\nChoice [0]: '
       setup_read choice || return 0
       case "$choice" in
         0|'') return 0 ;;
-        7) setup_guided_task ;;
-        *) printf 'Choose 7 or 0.\n' ;;
+        1) setup_guided_task ;;
+        *) printf 'Choose 1 or 0.\n' ;;
       esac
       continue
     fi

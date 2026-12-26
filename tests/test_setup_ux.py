@@ -86,6 +86,11 @@ esac
         output = self.run_menu(legacy=True)
         self.assertIn('5. Import legacy toolkit instances', output)
 
+    def test_guided_configuration_remains_available_in_maintenance(self):
+        output = self.run_menu('3\n0\n0\n', ownership='absent')
+        self.assertIn('6. Prepare host and configure an instance', output)
+        self.assertNotIn('--maintenance-apply', self.calls.read_text())
+
     def test_prune_calls_preview_without_installing(self):
         output = self.run_menu('3\n5\n0\n')
         self.assertIn('No obsolete distributions to remove', output)

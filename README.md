@@ -152,46 +152,79 @@ validation.
 
 ## Standalone installation and upgrade
 
-Run `bash scripts/setup-local.sh` to install a working-tree snapshot.
+Choose **1. Install or upgrade** in `workspace-mcp-manager-setup`.
+To install a working-tree snapshot, run `bash scripts/setup-local.sh`.
 An interactive `bash bootstrap.sh` in a checkout uses the same inputs.
-The sole transaction backend is `scripts/install.sh`. It stages Manager,
-Textual, Python, uv, patched Coding Tools MCP 0.5.0 and Tunnel Client 0.0.15
-with its cloudflared companion. Both supported architectures have pinned
-artifact hashes. The installer applies the three repository patches to the
-official PyPI wheel and checks the resulting files. Installation does not
-change services or start a second independent environment.
+For an installed production release, run `workspace-mcp-manager-upgrade`.
 
-Production bootstrap requires a promoted `release` branch. To install a
-reviewed development commit on an existing installation, use its full SHA.
+The installer recovers interrupted work and checks the target. One review
+lists the affected instances, restarts and programs to remove. Run the
+upgrade from an independent terminal during an idle window. A restart ends
+active MCP commands and sessions for that instance.
+
+`scripts/install.sh` stages Manager, Textual, Python, uv, patched Coding
+Tools MCP 0.5.0 and the official Tunnel Client 0.0.15 distribution. Both
+architectures use pinned artifact hashes. The installer applies the three
+repository patches to the official wheel and verifies the resulting files.
+
+The activated Manager changes both paths in each declaration. It verifies
+one instance before it moves to the next. Stopped instances stay stopped.
+Absent instances stay undeployed. After checking health and references,
+Manager removes verified obsolete distributions and superseded Manager-owned
+MCP environments. A completed run leaves one distribution. A successful
+machine result has `ok: true` and `stage: verified`.
+
+If an instance fails, Manager restores that instance and stops before
+cleanup. If cleanup fails, the migrated deployments stay active. Resolve
+the reported blocker and repeat the same command. It skips completed
+switches even if the target is already current. An older Setup menu may
+still need its original interpreter. Exit that menu when prompted. Cleanup
+then runs automatically. If the menu stays open for five minutes, close it
+and run the upgrade again. Independent users of the old release still
+block its removal.
+
+### Install or upgrade a qualification build
+
+Set `sha` to the reviewed 40-character commit. This also works before
+production promotion. For a fresh installation, download the bootstrap
+completely and run it with the same commit.
+
+```sh
+(
+  set -eu
+  tmp=$(mktemp)
+  trap 'rm -f -- "$tmp"' EXIT
+  curl -fsSL -o "$tmp" "https://raw.githubusercontent.com/noobAIcoder/workspace-mcp-manager/$sha/bootstrap.sh"
+  bash "$tmp" --non-interactive --review --qualification --ref "$sha"
+)
+```
+
+For an existing installation, the installed upgrade command accepts the
+same target. Older versions of that command run without a prompt. Use the
+bootstrap above for a review on those versions.
 
 ```sh
 workspace-mcp-manager-upgrade --qualification --ref "$sha"
 ```
 
-Once the production branch exists, the public installation command downloads
-the bootstrap completely before execution. In a terminal it opens setup.
+Production installation requires a qualified commit on the `release`
+branch. After promotion, use the production bootstrap.
 
 ```sh
-tmp="$(mktemp)"
-curl -fsSL -o "$tmp" \
-  https://raw.githubusercontent.com/noobAIcoder/workspace-mcp-manager/release/bootstrap.sh
-bash "$tmp"
-status=$?
-rm -f "$tmp"
-exit "$status"
+(
+  set -eu
+  tmp=$(mktemp)
+  trap 'rm -f -- "$tmp"' EXIT
+  curl -fsSL -o "$tmp" https://raw.githubusercontent.com/noobAIcoder/workspace-mcp-manager/release/bootstrap.sh
+  bash "$tmp"
+)
 ```
 
-After installation, open the same menu with:
-
-```sh
-workspace-mcp-manager-setup
-```
-
-Setup inspects local status offline. The typical upgrade order is
-**4. Review manager update**, **2. Migrate instance runtimes**, then
-**3. Remove obsolete distributions**. Installation is separate from
-service restarts and removal. Use **Maintenance** for recovery or rollback.
-Open the instance manager from the menu or run `workspace-mcp-manager-tui`.
+Setup inspects local status offline. Use **Maintenance** for recovery,
+rollback to a retained release or guided host and instance configuration.
+The guided task delegates installation to the same workflow. Legacy import
+remains separate. Open the instance manager from Setup or run
+`workspace-mcp-manager-tui`.
 
 ### Tunnel API key onboarding
 
@@ -223,18 +256,20 @@ Use **0** or blank input to go back or cancel; at the main menu, either exits.
 EOF also exits safely. Unavailable actions explain the prerequisite. Recovery
 takes priority when work was interrupted. After a successful installation or
 upgrade, setup offers to open the instance manager, return to setup, or exit.
-Activation changes the default executables for new instances. Existing
-declarations and live services keep their previous paths until migration.
+Setup reports incomplete migration or cleanup separately from activation.
 
 ### Verify the active distribution
 
-Run the following as the regular WSL user. The first two commands inspect
-the bundled components and report other detected installations.
+Use the account that owns the installation. Check the receipt and workflow.
+A prune preview verifies the active runtimes, deployed state and health.
+Expect no migration or retirement candidates after a successful upgrade.
 
 ```sh
 workspace-mcp-manager host tools mcp --pretty
 workspace-mcp-manager host components --pretty
 release=$(readlink -f "$HOME/.local/lib/workspace-mcp-manager/current")
+bash "$release/distribution/install.sh" --check
+bash "$release/distribution/install.sh" --maintenance-preview prune
 TMPDIR=/tmp "$release/runtimes/python/bin/python3" -IBS "$release/distribution/verify_mcp.py" --postgres
 ```
 
@@ -244,7 +279,7 @@ packages. It checks account and package lookup, restricted reads and writes,
 a private temporary directory, a socket-only query and shutdown. It uses its
 own data directory. Omit `--postgres` for the portable checks.
 
-### Switch existing instances during an idle window
+### Optional maintenance for selected instances
 
 Choose **Manage Instances → Update runtimes**. Select one or several instances
 with Space, or choose **All**. Review the target and restart list. Each
@@ -275,10 +310,10 @@ successful switches. Use `workspace-mcp-manager instance upgrade recover` for
 an interrupted transaction or failed restoration. Reissue the preview to
 continue with outstanding changes.
 
-### Remove obsolete distributions
+### Optional cleanup during maintenance
 
-After checking the migrated instances, use setup option 3 or review the
-following output as the same account that installed Manager.
+Normal upgrades already include removal. To inspect the remaining work
+separately, use **Maintenance** or review the following output.
 
 ```sh
 release=$(readlink -f "$HOME/.local/lib/workspace-mcp-manager/current")
@@ -326,7 +361,8 @@ For automation, download the bootstrap as above and invoke it explicitly with
 `bash "$tmp" --non-interactive`. That mode installs, updates, or migrates without
 a prompt; `--non-interactive --check` only checks the acquired release. Running
 without a terminal and without an explicit mode exits without installing.
-Existing `workspace-mcp-manager-upgrade` automation remains noninteractive.
+The installed upgrade command requests one review in a terminal. Use
+`--non-interactive` for automation. This is the default without a terminal.
 Use `--interactive` to select the menu explicitly; `--configure` can open the
 manager after a successful installation/update.
 
@@ -360,6 +396,8 @@ workspace-mcp-manager
 workspace-mcp-manager-tui
 workspace-mcp-reboot
 workspace-mcp-manager-upgrade
+coding-tools-mcp
+tunnel-client
 ```
 
 Each stable command resolves through `current`. Instance declarations pin
@@ -417,11 +455,11 @@ It checks the recorded files and cache headers first and then verifies
 the original manifest again. Other changes still block recovery.
 
 A recognized historical P15 installation can be migrated transactionally.
-Foreign, malformed, partial, or mixed ownership fails closed. Distribution
-installation/upgrade does not rewrite declarations, generated systemd units,
-tunnel profiles, GitHub metadata, credentials, or service state. Existing instance declarations keep their executable paths, including historical
-bundled paths. The new default for both runtimes is the active distribution.
-Streamable HTTP remains the per-instance transport.
+Foreign, malformed, partial, or mixed ownership blocks installation.
+After activation the normal reconciler updates instance runtime paths and
+the associated service units. It preserves the remaining configuration,
+tunnel profiles, GitHub metadata and credentials. Streamable HTTP remains
+the per-instance transport.
 
 The complete distribution uses schema 3 with a patch revision on the MCP
 component. Older bundled releases and historical Manager-only schema 4
@@ -448,10 +486,9 @@ To install your current working tree, run:
 bash scripts/setup-local.sh
 ```
 
-The numbered menu installs or updates only the manager, pinned Python, uv,
-and Textual. It preserves existing instance declarations, service configuration,
-and runtime paths. MCP installation is a separate operation. The tunnel,
-Codex CLI, GitHub CLI, Node, and OS packages are excluded.
+Local installation uses the same review, activation, instance migration
+and cleanup as an upgrade from GitHub. The distribution includes both
+runtimes. Codex CLI, GitHub CLI, Node and OS packages remain independent.
 
 The launcher detects SSH/HTTPS origins and the current commit automatically.
 Local installation inputs, including edits and new package files, are captured in an isolated immutable snapshot. It also supports
