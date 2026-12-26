@@ -18,10 +18,9 @@ PREVIOUS = 'dist-' + 'b' * 40
 class GuidedSetupTests(unittest.TestCase):
     def test_root_exposes_unified_upgrade_and_cleanup(self):
         output = self.run_menu()
-        self.assertIn('1. Uninstall manager', output)
-        self.assertIn('2. Migrate instance runtimes', output)
-        self.assertIn('3. Remove obsolete distributions', output)
-        self.assertIn('4. Review manager update', output)
+        self.assertIn('1. Install or upgrade', output)
+        self.assertNotIn('Migrate instance runtimes', output)
+        self.assertNotIn('Remove obsolete distributions', output)
         self.assertNotIn('Install and configure everything', output)
 
     def setUp(self):
@@ -72,24 +71,23 @@ esac
         return result.stdout
 
     def test_root_uses_state_specific_tasks_and_hides_release_ids(self):
-        for state, label in [('absent', 'Install manager'), ('recognized_existing', 'Upgrade manager installation'),
-                             ('standalone_distribution', 'Review manager update')]:
+        for state in ('absent', 'recognized_existing', 'standalone_distribution'):
             with self.subTest(state=state):
                 output = self.run_menu(ownership=state)
-                self.assertIn('4. ' + label, output)
-                self.assertIn('5. Open instance manager', output)
-                self.assertIn('6. Maintenance', output)
-                self.assertIn('7. Installation details', output)
+                self.assertIn('1. Install or upgrade', output)
+                self.assertIn('2. Open instance manager', output)
+                self.assertIn('3. Maintenance', output)
+                self.assertIn('4. Installation details', output)
                 self.assertNotIn(CURRENT, output)
-                self.assertNotIn('8. Import legacy toolkit instances', output)
+                self.assertNotIn('5. Import legacy toolkit instances', output)
                 self.assertNotIn('--check', self.calls.read_text())
 
     def test_legacy_import_is_conditional(self):
         output = self.run_menu(legacy=True)
-        self.assertIn('8. Import legacy toolkit instances', output)
+        self.assertIn('5. Import legacy toolkit instances', output)
 
     def test_prune_calls_preview_without_installing(self):
-        output = self.run_menu('3\n0\n')
+        output = self.run_menu('3\n5\n0\n')
         self.assertIn('No obsolete distributions to remove', output)
         self.assertIn('--maintenance-preview prune', self.calls.read_text())
         self.assertNotIn('--maintenance-apply', self.calls.read_text())
@@ -102,14 +100,14 @@ esac
         self.assertIn('fixture inspection failure', output)
 
     def test_details_show_target_and_release_identity(self):
-        output = self.run_menu('7\n0\n0\n')
+        output = self.run_menu('4\n0\n0\n')
         self.assertIn(CURRENT, output)
         self.assertIn(str(self.home), output)
         self.assertIn(str(self.prefix), output)
         self.assertNotIn('--maintenance-apply', self.calls.read_text())
 
     def test_blank_and_eof_exit_without_mutation(self):
-        for input in ('\n', '', '6\n\n\n', '4\n'):
+        for input in ('\n', '', '3\n\n\n', '1\n'):
             with self.subTest(input=input):
                 self.run_menu(input)
                 self.assertNotIn('--maintenance-apply', self.calls.read_text())
@@ -119,43 +117,43 @@ esac
         for confirmation in ('', 'yes', 'UNINSTALL'):
             with self.subTest(confirmation=confirmation):
                 self.calls.unlink(missing_ok=True)
-                output = self.run_menu('1\n' + confirmation + '\n0\n')
+                output = self.run_menu('3\n3\n' + confirmation + '\n0\n')
                 self.assertIn('Type UNINSTALL', output)
                 self.assertIn('bash /offline/setup.sh --interactive', output)
                 self.assertEqual('--maintenance-apply' in self.calls.read_text(), confirmation == 'UNINSTALL')
 
     def test_recovery_has_priority_and_requires_confirmation(self):
-        output = self.run_menu('4\n6\n1\ny\n0\n', pending=True)
+        output = self.run_menu('3\n1\ny\n0\n', pending=True)
         self.assertIn('Recommended: recover', output)
         self.assertIn('--recover-only', self.calls.read_text())
         self.assertNotIn('--check', self.calls.read_text())
 
     def test_rollback_selection_excludes_active_release(self):
-        output = self.run_menu('6\n2\n1\n\n0\n')
+        output = self.run_menu('3\n2\n1\n\n0\n')
         self.assertIn('1. Manager 0.1.0', output)
         self.assertNotIn('2. Manager 0.2.0', output)
         self.assertIn('--maintenance-target ' + PREVIOUS, self.calls.read_text())
         self.assertNotIn('--maintenance-apply', self.calls.read_text())
 
     def test_predecessor_cannot_uninstall_or_rollback(self):
-        output = self.run_menu('6\n2\n3\n0\n0\n', ownership='recognized_existing')
+        output = self.run_menu('3\n2\n3\n0\n0\n', ownership='recognized_existing')
         self.assertIn('Upgrade the manager installation first', output)
         self.assertNotIn('--maintenance-preview', self.calls.read_text())
 
     def test_partial_uninstall_explains_remaining_work_and_recovery(self):
-        output = self.run_menu('1\nUNINSTALL\n0\n', apply_error=True)
+        output = self.run_menu('3\n3\nUNINSTALL\n0\n', apply_error=True)
         self.assertIn('Removed deployments: one', output)
         self.assertIn('Deployments still requiring removal: two', output)
         self.assertIn('Recover interrupted operation before retrying', output)
         self.assertIn('bash /offline/setup.sh --interactive', output)
 
     def test_recovery_cancels_by_default(self):
-        output = self.run_menu('6\n1\n\n0\n', pending=True)
+        output = self.run_menu('3\n1\n\n0\n', pending=True)
         self.assertIn('Cancelled: recovery was not started', output)
         self.assertNotIn('--recover-only', self.calls.read_text())
 
     def test_unknown_installation_cannot_start_installation(self):
-        output = self.run_menu('4\n0\n', error='foreign installation')
+        output = self.run_menu('1\n0\n', error='foreign installation')
         self.assertIn('Blocked: verify installation status', output)
         self.assertNotIn('Checking the release server', output)
 
@@ -176,7 +174,7 @@ case "$1" in
 esac
 ''')
         result = subprocess.run(['bash', str(program / 'setup.sh'), '--interactive', '--account-home', str(self.home)],
-                                input='1\nUNINSTALL\n0\n', text=True, capture_output=True, timeout=15,
+                                input='3\n3\nUNINSTALL\n0\n', text=True, capture_output=True, timeout=15,
                                 env={**os.environ, 'TEST_PROGRAM': str(program.parent), 'TEST_QUARANTINE': str(self.root / 'quarantine')})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, '')
@@ -248,7 +246,7 @@ fi
         return result
 
     def test_success_offers_next_steps_and_opens_manager_only_when_selected(self):
-        result = self.run_menu('4\n1\ny\n1\n0\n')
+        result = self.run_menu('1\ny\n1\n0\n')
         self.assertTrue(self.marker.exists())
         self.assertTrue(self.tui_marker.exists())
         self.assertIn('Candidate manager version: 0.3.0', result.stdout)
@@ -257,51 +255,51 @@ fi
         self.assertLess(result.stdout.index('Completed:'), result.stdout.index('Next steps'))
 
     def test_cancelled_review_does_not_offer_success_next_steps(self):
-        result = self.run_menu('4\n1\n\n0\n')
+        result = self.run_menu('1\n\n0\n')
         self.assertFalse(self.marker.exists())
         self.assertIn('Cancelled: no installation changes', result.stdout)
         self.assertNotIn('Next steps', result.stdout)
 
     def test_prerequisite_failure_blocks_before_acquisition(self):
-        result = self.run_menu('4\n1\n0\n', ready=False)
+        result = self.run_menu('1\n0\n', ready=False)
         self.assertFalse(self.marker.exists())
         self.assertIn('prerequisites need attention', result.stdout)
         self.assertNotIn('Checking the release server', result.stdout)
 
     def test_release_server_failure_has_actionable_result(self):
-        result = self.run_menu('4\n1\n0\n', ref='refs/heads/missing')
+        result = self.run_menu('1\n0\n', ref='refs/heads/missing')
         self.assertFalse(self.marker.exists())
         self.assertIn('installation/update did not complete', result.stdout)
         self.assertIn('Maintenance', result.stdout)
 
     def test_configure_opens_manager_without_a_second_next_steps_prompt(self):
-        result = self.run_menu('4\n1\ny\n0\n', configure=True)
+        result = self.run_menu('1\ny\n0\n', configure=True)
         self.assertTrue(self.marker.exists())
         self.assertTrue(self.tui_marker.exists())
         self.assertIn('Instance manager opened', result.stdout)
         self.assertNotIn('Next steps', result.stdout)
 
     def test_already_current_does_not_mutate_or_offer_success_next_steps(self):
-        result = self.run_menu('4\n1\n0\n', current=True)
+        result = self.run_menu('1\n0\n', current=True)
         self.assertIn('Already current', result.stdout)
         self.assertFalse(self.marker.exists())
         self.assertFalse(self.tui_marker.exists())
         self.assertNotIn('Next steps', result.stdout)
 
     def test_success_exit_does_not_open_manager(self):
-        result = self.run_menu('4\n1\ny\n0\n')
+        result = self.run_menu('1\ny\n0\n')
         self.assertTrue(self.marker.exists())
         self.assertFalse(self.tui_marker.exists())
         self.assertIn('Next steps', result.stdout)
 
     def test_success_return_refreshes_setup(self):
-        result = self.run_menu('4\n1\ny\n2\n0\n')
+        result = self.run_menu('1\ny\n2\n0\n')
         self.assertTrue(self.marker.exists())
         self.assertFalse(self.tui_marker.exists())
-        self.assertIn('4. Review manager update', result.stdout)
+        self.assertIn('1. Install or upgrade', result.stdout)
 
     def test_eof_during_review_cancels_installation(self):
-        result = self.run_menu('4\n1\n')
+        result = self.run_menu('1\n')
         self.assertFalse(self.marker.exists())
         self.assertIn('Cancelled: no installation changes', result.stdout)
 
@@ -321,10 +319,10 @@ fi
 
     def test_review_can_be_cancelled_or_apply_only_instance_changes(self):
         self.prepare_full_upgrade()
-        result = self.run_menu('2\n\n0\n')
+        result = self.run_menu('3\n4\n\n0\n')
         self.assertFalse(self.fleet_marker.exists())
         self.assertIn('Review all instance runtimes', result.stdout)
-        self.run_menu('2\nUPGRADE\n0\n')
+        self.run_menu('3\n4\nUPGRADE\n0\n')
         self.assertTrue(self.fleet_marker.exists())
 
     def test_maintenance_resumes_recorded_instance_upgrade(self):
@@ -335,14 +333,14 @@ fi
         status = {'ok':True,'ownership':'standalone_distribution','current':CURRENT,'instances':{},'releases':[],
                   'recovery_required':True,'instance_upgrade':{'target_release':CURRENT}}
         (self.root / 'install.sh').write_text("#!/bin/bash\nprintf '%s\\n' " + shlex.quote(json.dumps(status)) + '\n')
-        result = self.run_menu('6\n1\ny\n0\n')
+        result = self.run_menu('3\n1\ny\n0\n')
         self.assertTrue(self.fleet_marker.exists())
         self.assertIn('Completed: instance runtimes refreshed', result.stdout)
 
     def test_malformed_pending_upgrade_never_dispatches_unverified_recovery(self):
         self.prepare_full_upgrade()
         (self.marker.parent / 'instance-upgrade.json').write_text('{}')
-        result = self.run_menu('6\n1\ny\n0\n')
+        result = self.run_menu('3\n1\ny\n0\n')
         self.assertFalse(self.fleet_marker.exists())
         self.assertIn('recovery target could not be verified', result.stdout)
 

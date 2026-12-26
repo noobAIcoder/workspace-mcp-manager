@@ -283,6 +283,24 @@ class MaintenanceTests(unittest.TestCase):
             self.service.apply(review, 'PRUNE')
             self.assertFalse(pointer.exists() or build.exists())
 
+    def test_interrupted_prune_rechecks_quarantine_before_retry(self):
+        self.unified()
+        with mock.patch.object(self.service, 'runtime_references', return_value={}):
+            review = self.service.preview('prune')
+            with mock.patch('shutil.rmtree', side_effect=OSError('busy')), self.assertRaises(MaintenanceError):
+                self.service.apply(review, 'PRUNE')
+            self.assertTrue(self.service.status()['recovery_required'])
+            [quarantine] = self.root.parent.glob('.workspace-mcp-manager-uninstall-bundle-*')
+            changed = quarantine / 'foreign'
+            changed.write_text('independent')
+            with self.assertRaises(MaintenanceError):
+                self.service.recover()
+            self.assertTrue(self.a.exists() and changed.exists())
+            changed.unlink()
+            self.assertTrue(self.service.recover()['ok'])
+            self.assertFalse(quarantine.exists() or self.service.journal.exists())
+            self.assertFalse(self.service.preview('prune')['candidates'])
+
     def test_prune_checks_references_and_removes_only_verified_obsolete_releases(self):
         self.unified()
         other = manager_only_release(self.root, 'c')
@@ -741,8 +759,8 @@ class PredecessorInspectionTests(unittest.TestCase):
     def test_menu_offers_migration_and_open_manager(self):
         result = subprocess.run(['bash', str(ROOT / 'bootstrap.sh'), '--interactive', '--account-home', str(self.home)], input='0\n', text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('4. Upgrade manager installation\n', result.stdout)
-        self.assertIn('5. Open instance manager\n', result.stdout)
+        self.assertIn('1. Install or upgrade\n', result.stdout)
+        self.assertIn('2. Open instance manager\n', result.stdout)
         self.assertIn('1 configured instance', result.stdout)
         self.assertNotIn('Inspection:', result.stdout)
 
@@ -807,7 +825,7 @@ class SetupMenuTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             completed = subprocess.run(['bash', str(ROOT / 'bootstrap.sh'), '--interactive', '--account-home', directory], input='0\n', text=True, capture_output=True, timeout=10)
             self.assertEqual(completed.returncode, 0, completed.stderr)
-            self.assertIn('6. Maintenance', completed.stdout)
+            self.assertIn('3. Maintenance', completed.stdout)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_inspection_errors_are_visible(self):
@@ -830,7 +848,7 @@ class SetupMenuTests(unittest.TestCase):
             result = subprocess.run(['bash', str(ROOT / 'bootstrap.sh'), '--interactive', '--account-home', directory], input='0\n', text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('No manager installation was found.', result.stdout)
-            self.assertIn('8. Import legacy toolkit instances', result.stdout)
+            self.assertIn('5. Import legacy toolkit instances', result.stdout)
             self.assertEqual((toolkit / 'VERSION').read_text(), '0.3.2\n')
 
     def test_status_uses_system_python_without_package_imports(self):
@@ -924,7 +942,7 @@ case "$1" in
  *) exit 2 ;;
 esac
 ''')
-                result = subprocess.run(['bash', str(root / 'setup.sh'), '--interactive', '--account-home', str(root / 'home')], input='1\n' + confirmation + '\n0\n', text=True, capture_output=True, timeout=10, env={**os.environ, 'MENU_MARKER': str(marker)})
+                result = subprocess.run(['bash', str(root / 'setup.sh'), '--interactive', '--account-home', str(root / 'home')], input='3\n3\n' + confirmation + '\n0\n', text=True, capture_output=True, timeout=10, env={**os.environ, 'MENU_MARKER': str(marker)})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(marker.exists(), applies)
                 self.assertIn('Type UNINSTALL', result.stdout)
@@ -955,7 +973,7 @@ class SetupPackagingTests(unittest.TestCase):
             harness = code + '\nBOOTSTRAP_PYTHON=' + shlex.quote(sys.executable) + '\nACCOUNT_HOME=' + shlex.quote(str(home)) + '\nPREFIX=' + shlex.quote(str(prefix)) + '\nwrite_setup_wrapper ' + shlex.quote(str(stage)) + ' ' + shlex.quote(str(final))
             result = subprocess.run(['bash', '-c', harness], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            result = subprocess.run(['bash', str(stage / 'bin/workspace-mcp-manager-setup'), '--interactive'], input='7\n0\n0\n', text=True, capture_output=True, timeout=10)
+            result = subprocess.run(['bash', str(stage / 'bin/workspace-mcp-manager-setup'), '--interactive'], input='4\n0\n0\n', text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(str(prefix), result.stdout)
 
@@ -1035,7 +1053,7 @@ elif args[:3]==['instance','import','apply']:
 else: raise SystemExit(2)
 ''')
                 manager.chmod(0o755)
-                result = subprocess.run(['bash', str(root / 'setup.sh'), '--interactive', '--account-home', str(home)], input='8\nall\n'+confirmation+'\n0\n', text=True, capture_output=True, timeout=10, env={**os.environ, 'IMPORT_FAIL': '1' if fail else '0'})
+                result = subprocess.run(['bash', str(root / 'setup.sh'), '--interactive', '--account-home', str(home)], input='5\nall\n'+confirmation+'\n0\n', text=True, capture_output=True, timeout=10, env={**os.environ, 'IMPORT_FAIL': '1' if fail else '0'})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(marker.exists(), expected)
                 self.assertIn('Import legacy toolkit instances', result.stdout)
@@ -1061,7 +1079,7 @@ class ImportAccountBoundaryTests(unittest.TestCase):
             marker = root / 'preview-called'
             manager.write_text('#!' + sys.executable + '\n' + "import sys,json,pathlib\nif '--help' in sys.argv: raise SystemExit(0)\nif 'list' in sys.argv: print(json.dumps({'ok':True,'account_home':'/different-account','manager_prefix':'/different-prefix','candidates':[{'instance_id':'one','state':'ready'}]})); raise SystemExit(0)\npathlib.Path(" + repr(str(marker)) + ").touch()\nraise SystemExit(1)\n")
             manager.chmod(0o755)
-            result = subprocess.run(['bash',str(root / 'setup.sh'),'--interactive','--account-home',str(home)], input='8\none\n\n0\n', text=True, capture_output=True, timeout=10)
+            result = subprocess.run(['bash',str(root / 'setup.sh'),'--interactive','--account-home',str(home)], input='5\none\n\n0\n', text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(marker.exists())
             self.assertIn('account or prefix differs', result.stdout)

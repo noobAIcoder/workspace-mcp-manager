@@ -159,7 +159,7 @@ class DistributionFixture:
         self.host_bin.mkdir()
         write_executable(self.host_bin / 'uname', '#!/bin/sh\ncase "$1" in -m) echo ' + self.arch + ';; -r) echo ' + ('6.6-native' if self.arch == 'aarch64' else '6.6-microsoft-standard-WSL2') + ';; *) exec /usr/bin/uname "$@";; esac\n')
         write_executable(self.host_bin / 'grep', '#!/bin/sh\ncase "$*" in *"^ID="*"/etc/os-release") echo ID=ubuntu;; *"^VERSION_ID="*"/etc/os-release") echo VERSION_ID=' + self.os_version + ';; *) exec /usr/bin/grep "$@";; esac\n')
-        write_executable(self.host_bin / 'systemctl', '#!/bin/sh\nif [ "$*" = "--user show-environment" ]; then printf "HOME=%s\\n" "$HOME"; else echo "fixture rejects service operations" >&2; exit 91; fi\n')
+        write_executable(self.host_bin / 'systemctl', '#!/bin/sh\nif [ "$1 $2" = "--user list-units" ]; then exit 0; elif [ "$1 $2" = "--user is-active" ]; then exit 3; elif [ "$*" = "--user show-environment" ]; then printf "HOME=%s\\n" "$HOME"; else echo "fixture rejects service operations" >&2; exit 91; fi\n')
 
     def _build_artifacts(self) -> None:
         self.python_archive = self.artifacts / "python-test.tar.gz"
@@ -178,7 +178,8 @@ class DistributionFixture:
         shutil.copytree(ROOT / "src", self.repo / "src", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(ROOT / "pyproject.toml", self.repo / "pyproject.toml")
         shutil.copy2(ROOT / "requirements-tui.lock", self.repo / "requirements-tui.lock")
-        shutil.copy2(ROOT / "bootstrap.sh", self.repo / "bootstrap.sh")
+        setup = (ROOT / "bootstrap.sh").read_text()
+        (self.repo / "bootstrap.sh").write_text(setup.replace("setup_supported_host() {", "setup_supported_host() { return 0;"))
         (self.repo / "scripts").mkdir()
         for name in ("install.sh", "install_toolkit.sh", "upgrade.sh", "bootstrap-python.sh", "lock_validate.py"):
             shutil.copy2(ROOT / "scripts" / name, self.repo / "scripts" / name)
@@ -625,7 +626,7 @@ class DistributionTransactionTests(unittest.TestCase):
             self.assertNotEqual(checked.returncode, 0)
             self.assertIn("foreign_or_ambiguous", checked.stdout)
 
-    def test_a_to_b_upgrade_retains_a(self) -> None:
+    def test_three_upgrades_retire_each_previous_release(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fixture = DistributionFixture(Path(directory))
             first = fixture.run()
@@ -641,28 +642,61 @@ class DistributionTransactionTests(unittest.TestCase):
             self.assertEqual(json.loads(second.stdout)["action"], "upgrade")
             self.assertEqual(fixture.current_target(), f"releases/dist-{B_COMMIT}")
             releases = fixture.prefix / "lib/workspace-mcp-manager/releases"
-            self.assertTrue((releases / f"dist-{A_COMMIT}").is_dir())
-            self.assertTrue((releases / f"dist-{B_COMMIT}").is_dir())
+            for commit in (B_COMMIT, "d" * 40, "e" * 40):
+                if commit != B_COMMIT:
+                    result = fixture.run("--upgrade", commit=commit)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(list(releases.iterdir()), [fixture.current.resolve()])
+                self.assertEqual(fixture.current.resolve().name, "dist-" + commit)
+                for name, relative in (("coding-tools-mcp", "coding-tools-mcp/bin/coding-tools-mcp"),
+                                       ("tunnel-client", "tunnel-client/tunnel-client")):
+                    link = fixture.prefix / "bin" / name
+                    self.assertIn("/current/", os.readlink(link))
+                    self.assertEqual(link.resolve(strict=True), fixture.current.resolve() / "runtimes" / relative)
+                checked = fixture.run("--check", commit=commit)
+                self.assertTrue(json.loads(checked.stdout)["receipt_consistent"], checked.stderr)
 
-    def test_upgrade_preserves_existing_declaration_and_external_runtime_paths(self) -> None:
+    def test_runtime_collision_blocks_activation_and_preserves_independent_tool(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = DistributionFixture(Path(directory))
-            first = fixture.run()
-            self.assertEqual(first.returncode, 0, first.stderr)
-            declaration, before = fixture.write_release_a_declaration()
-            data_before = json.loads(before)
-            self.assertTrue(Path(data_before["mcp"]["binary"]).is_file())
-            self.assertTrue(Path(data_before["tunnel"]["binary"]).is_file())
-            upgraded = fixture.run("--upgrade", commit=B_COMMIT)
-            self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
-            self.assertEqual(declaration.read_bytes(), before)
-            data_after = json.loads(declaration.read_text(encoding="utf-8"))
-            self.assertEqual(data_after["mcp"]["binary"], data_before["mcp"]["binary"])
-            self.assertEqual(data_after["tunnel"]["binary"], data_before["tunnel"]["binary"])
-            self.assertTrue(Path(data_after["mcp"]["binary"]).is_file())
-            self.assertTrue(Path(data_after["tunnel"]["binary"]).is_file())
+            command = fixture.prefix / "bin/tunnel-client"
+            write_executable(command, "manual")
+            self.assertNotEqual(fixture.run().returncode, 0)
+            self.assertFalse(fixture.current.is_symlink())
+            self.assertEqual(command.read_text(), "manual")
 
-    def test_recognized_predecessor_migrates_and_is_retained(self) -> None:
+    def test_current_target_migrates_absent_without_deployment_and_retries_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = DistributionFixture(Path(directory))
+            self.assertEqual(fixture.run().returncode, 0)
+            declaration, before = fixture.write_release_a_declaration()
+            data = json.loads(before)
+            data["lifecycle"] = {"deployment": "absent", "runtime": "stopped"}
+            declaration.write_text(json.dumps(data))
+            previous = fixture.current.resolve()
+            blocker = fixture.home / ".config/systemd/user/external.service"
+            blocker.parent.mkdir(parents=True)
+            blocker.write_text("ExecStart=" + str(previous / "bin/workspace-mcp-manager"))
+            failed = fixture.run("--upgrade", commit=B_COMMIT)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(json.loads(failed.stdout)["stage"], "cleanup")
+            self.assertTrue(previous.exists())
+            self.assertEqual(fixture.current.resolve().name, "dist-" + B_COMMIT)
+            # Simulate outstanding migration on the same target after interruption.
+            declaration.write_text(json.dumps(data))
+            blocker.unlink()
+            retried = fixture.run("--upgrade", commit=B_COMMIT)
+            self.assertEqual(retried.returncode, 0, retried.stderr + retried.stdout)
+            self.assertFalse(previous.exists())
+            for component in ("mcp", "tunnel"):
+                self.assertTrue(Path(data[component]["binary"]).is_file())
+                data[component]["binary"] = str((fixture.prefix / "bin" / (
+                    "coding-tools-mcp" if component == "mcp" else "tunnel-client")).resolve())
+            from workspace_mcp_manager.domain import DesiredInstance
+            self.assertEqual(json.loads(declaration.read_text()), DesiredInstance.from_dict(data).to_dict())
+            self.assertEqual(list(blocker.parent.iterdir()), [])
+
+    def test_recognized_predecessor_preserved_in_backup(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fixture = DistributionFixture(Path(directory))
             predecessor = fixture.create_recognized_predecessor()
@@ -671,8 +705,10 @@ class DistributionTransactionTests(unittest.TestCase):
             self.assertEqual(migrated.returncode, 0, migrated.stderr)
             self.assertEqual(json.loads(migrated.stdout)["action"], "migration")
             self.assertEqual(fixture.current_target(), f"releases/dist-{A_COMMIT}")
-            self.assertEqual(snapshot_tree(predecessor), before)
-            self.assertTrue((fixture.prefix / "bin/workspace-mcp-manager-upgrade").is_symlink())
+            self.assertFalse(predecessor.exists())
+            backup = fixture.home / ".local/state/workspace-mcp-manager/backups"
+            [saved] = backup.rglob(predecessor.name)
+            self.assertEqual(snapshot_tree(saved), before)
 
     def test_recognized_predecessor_pre_and_postcommit_recovery(self) -> None:
         cases = (
@@ -933,6 +969,101 @@ class DistributionAcquisitionTests(unittest.TestCase):
             current = home / ".local/lib/workspace-mcp-manager/current"
             self.assertEqual(os.readlink(current), f"releases/dist-{remote_sha}")
 
+    def test_installed_setup_migrates_serially_and_retries_only_remaining_instances(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture, source, remote = self._git_repository(root)
+            home, prefix = fixture.home, fixture.prefix
+            env = dict(os.environ, HOME=str(home), PATH=str(fixture.host_bin) + os.pathsep + os.environ['PATH'])
+            options = ['--qualification', '--repository', remote.as_uri(), '--ref', 'refs/heads/main',
+                       '--qualification-artifact-dir', str(fixture.artifacts)]
+
+            def run(*args, answers=''):
+                return subprocess.run([*args, *options], text=True, capture_output=True, input=answers,
+                                      env=env, timeout=120)
+
+            initial = run('bash', BOOTSTRAP, '--non-interactive')
+            self.assertEqual(initial.returncode, 0, initial.stderr)
+            previous = fixture.current.resolve()
+            declaration, original = fixture.write_release_a_declaration()
+            declaration.unlink()
+            expected = {}
+            for index in range(8):
+                item = json.loads(original)
+                name = 'instance-' + str(index)
+                item['instance_id'] = name
+                item['mcp']['port'] += index
+                item['tunnel']['health_port'] += index
+                if index == 7:
+                    item['lifecycle']['runtime'] = 'stopped'
+                (declaration.parent / (name + '.json')).write_text(json.dumps(item))
+                expected[name] = item
+
+            # Only replace host observation and service control in this disposable
+            # candidate. Exercise real selection, review, journals and pruning.
+            package = source / 'src/workspace_mcp_manager'
+            with (package / 'paths.py').open('a') as out:
+                out.write('\ndef current_account_home(): return Path.home()\n')
+            with (package / 'operator_projection.py').open('a') as out:
+                out.write("""
+def fixture_view(self, desired):
+    return {'ok': True, 'collision_result': {'clear': True}, 'errors': [],
+            'proposed_plan': {'valid': True, 'operations': []},
+            'plan_fingerprint': desired.fingerprint(), 'semantic_operations': []}
+OperatorProjectionService.preview = fixture_view
+""")
+            with (package / 'lifecycle.py').open('a') as out:
+                out.write("""
+def fixture_apply(self, iid, *, action, **kwargs):
+    desired = self.registry.get(iid)
+    transition = 'rollback' if 'rollback' in action else desired.lifecycle.to_dict()['runtime']
+    with (self.paths.account_home / 'events').open('a') as log:
+        print(transition, iid, file=log)
+    if iid == 'instance-3' and transition != 'rollback' and (self.paths.account_home / 'fail').exists():
+        raise RuntimeError('simulated health failure')
+    self._qualify(desired)
+    return {'ok': True}
+def fixture_check(self, desired):
+    with (self.paths.account_home / 'events').open('a') as log:
+        print('checked', desired.instance_id.value, file=log)
+HostApplyService.apply = fixture_apply
+HostApplyService._qualify = fixture_check
+""")
+            subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                            'commit', '-qam', 'fixture update'], cwd=source, check=True)
+            subprocess.run(['git', 'push', '-q', remote.as_uri(), 'main:main'], cwd=source, check=True)
+            setup = prefix / 'bin/workspace-mcp-manager-setup'
+            (home / 'fail').touch()
+            result = run(setup, '--interactive', answers='1\ny\n0\n')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count('[y/N]'), 1, result.stdout)
+            self.assertIn('Restart', result.stdout)
+            self.assertIn(previous.name, result.stdout)
+            self.assertNotEqual(fixture.current.resolve(), previous, result.stdout + result.stderr)
+            self.assertTrue(previous.exists())
+            events = home / 'events'
+            self.assertEqual([s for s in events.read_text().splitlines() if not s.startswith('checked')],
+                             [f'running instance-{n}' for n in range(4)] + ['rollback instance-3'])
+            for iid in list(expected)[3:]:
+                self.assertEqual(json.loads((declaration.parent / (iid + '.json')).read_text())['mcp'],
+                                 expected[iid]['mcp'])
+            (home / 'fail').unlink()
+            result = run(setup, '--interactive', answers='1\ny\n0\n')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(previous.exists(), result.stderr + result.stdout)
+            self.assertEqual([s for s in events.read_text().splitlines() if not s.startswith('checked')][5:],
+                             [f'running instance-{n}' for n in range(3, 7)] + ['stopped instance-7'])
+            from workspace_mcp_manager.domain import DesiredInstance
+            for iid, item in expected.items():
+                item['mcp']['binary'] = str((prefix / 'bin/coding-tools-mcp').resolve(strict=True))
+                item['tunnel']['binary'] = str((prefix / 'bin/tunnel-client').resolve(strict=True))
+                self.assertEqual(json.loads((declaration.parent / (iid + '.json')).read_text()),
+                                 DesiredInstance.from_dict(item).to_dict())
+            again = run(prefix / 'bin/workspace-mcp-manager-upgrade')
+            self.assertEqual(again.returncode, 0, again.stderr + again.stdout)
+            self.assertEqual(json.loads(again.stdout)['action'], 'noop')
+            self.assertEqual(sum(not s.startswith('checked') for s in events.read_text().splitlines()), 10)
+
     def test_installed_upgrader_uses_newly_acquired_installer(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -973,7 +1104,6 @@ class DistributionAcquisitionTests(unittest.TestCase):
 
             upgrader = home / ".local/bin/workspace-mcp-manager-upgrade"
             previous = home / f".local/lib/workspace-mcp-manager/releases/dist-{a_sha}"
-            before = snapshot_tree(previous)
             env.pop("PYTHONDONTWRITEBYTECODE", None)
             env.pop("PYTHONPYCACHEPREFIX", None)
             upgraded = subprocess.run(
@@ -1000,7 +1130,7 @@ class DistributionAcquisitionTests(unittest.TestCase):
             self.assertEqual(json.loads(upgraded.stdout)["release_commit"], b_sha)
             current = home / ".local/lib/workspace-mcp-manager/current"
             self.assertEqual(os.readlink(current), f"releases/dist-{b_sha}")
-            self.assertEqual(snapshot_tree(previous), before)
+            self.assertFalse(previous.exists())
             self.assertEqual(os.readlink(home / ".local/bin/workspace-mcp-manager-setup"),
                              f"../lib/workspace-mcp-manager/releases/dist-{b_sha}/bin/workspace-mcp-manager-setup")
             receipt = json.loads((home / ".local/state/workspace-mcp-manager/distribution.json").read_text())
