@@ -528,7 +528,8 @@ class TextualPilotTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
             app.screen.query_one(TabbedContent).active = "access"
             await pilot.pause()
-            await pilot.click("#access-edit")
+            app.screen.query_one("#access-edit", Button).focus()
+            await pilot.press("enter")
             await pilot.pause()
             self.assertIsInstance(app.screen, AccessModal)
             self.assertEqual(app.screen.query_one("#access-mode", Select).value, "ro")
@@ -862,7 +863,9 @@ class TextualPilotTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch("workspace_mcp_manager.tui_textual.configure_tunnel_credential", return_value=True) as setup,
                 mock.patch.object(app, "suspend", return_value=nullcontext()),
             ):
-                await pilot.click("#new-auth-setup")
+                app.screen.query_one("#new-auth-setup", Button).scroll_visible(animate=False)
+                await pilot.pause()
+                self.assertTrue(await pilot.click("#new-auth-setup"))
                 await pilot.pause()
                 setup.assert_called_once()
             self.assertFalse(

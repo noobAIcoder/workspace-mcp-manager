@@ -70,6 +70,7 @@ class ComponentNavigationTests(unittest.TestCase):
         async def run():
             client = FakeClient()
             preview = {"ok": True, "fingerprint": "reviewed", "mcp_binary": "/managed/bin/coding-tools-mcp",
+                       "tunnel_binary": "/managed/tunnel-client",
                        "instances": [{"instance_id": "one", "original": {
                            "mcp": {"binary": "/old"}, "lifecycle": {"runtime": "running"}}}]}
             client.preview_mcp = mock.Mock(return_value=preview)
@@ -82,6 +83,8 @@ class ComponentNavigationTests(unittest.TestCase):
                 selected = app.screen.query_one(SelectionList)
                 selected.deselect_all().select("one")
                 app.screen.query_one("#review-mcp", Button).press()
+                await pilot.pause()
+                await app.workers.wait_for_complete()
                 await pilot.pause()
                 client.preview_mcp.assert_called_once_with(["one"])
                 client.apply_mcp.assert_not_called()
