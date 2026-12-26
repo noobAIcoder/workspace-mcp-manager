@@ -656,6 +656,30 @@ class DistributionTransactionTests(unittest.TestCase):
                 checked = fixture.run("--check", commit=commit)
                 self.assertTrue(json.loads(checked.stdout)["receipt_consistent"], checked.stderr)
 
+    def test_legacy_setup_can_finish_using_its_python_before_retirement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = DistributionFixture(Path(directory))
+            # Predecessor menus invoke the candidate installer as a child,
+            # then parse its result with their own immutable interpreter.
+            (fixture.repo / 'bootstrap.sh').write_text("""#!/bin/bash
+set -eu
+bash "$@"
+"$(dirname "$0")/../runtimes/python/bin/python3" --version
+""")
+            initial = fixture.run()
+            self.assertEqual(initial.returncode, 0, initial.stderr + initial.stdout)
+            previous = fixture.current.resolve()
+            shutil.copy2(BOOTSTRAP, fixture.repo / 'bootstrap.sh')
+            result = subprocess.run(['bash', previous / 'distribution/setup.sh',
+                                     *fixture.args('--upgrade', commit=B_COMMIT)[1:]],
+                                    env=dict(os.environ, HOME=str(fixture.home),
+                                             PATH=str(fixture.host_bin) + os.pathsep + os.environ['PATH']),
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertIn('Python ', result.stdout)
+            self.assertFalse(previous.exists(), result.stderr)
+            self.assertIn('"stage": "verified"', result.stderr)
+
     def test_runtime_collision_blocks_activation_and_preserves_independent_tool(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = DistributionFixture(Path(directory))

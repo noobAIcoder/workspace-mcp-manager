@@ -153,6 +153,13 @@ class MaintenanceTests(unittest.TestCase):
                         side_effect=MaintenanceError('unhealthy')):
             with self.assertRaisesRegex(MaintenanceError, 'unhealthy'):
                 self.service.preview('prune')
+        from workspace_mcp_manager.errors import ManagerError
+        drift = {'proposed_plan': {'valid': True, 'operations': [{'operation': 'UPDATE'}]}}
+        with mock.patch('workspace_mcp_manager.lifecycle.HostApplyService._qualify'), \
+                mock.patch('workspace_mcp_manager.operator_projection.OperatorProjectionService.preview', return_value=drift), \
+                mock.patch.object(self.service, 'runtime_references', return_value={}):
+            with self.assertRaisesRegex(ManagerError, 'no longer converges'):
+                self.service.preview('prune')
         self.assertTrue(self.b.is_dir())
 
     def test_prune_refuses_incomplete_process_inspection(self):
@@ -971,8 +978,14 @@ class SetupPackagingTests(unittest.TestCase):
             (final / 'distribution/install.sh').write_text("#!/bin/bash\nprintf '%s\\n' '{\"ownership\":\"absent\",\"instances\":{}}'\n")
             code = (ROOT / 'scripts/install.sh').read_text().split('trap on_exit EXIT')[0]
             harness = code + '\nBOOTSTRAP_PYTHON=' + shlex.quote(sys.executable) + '\nACCOUNT_HOME=' + shlex.quote(str(home)) + '\nPREFIX=' + shlex.quote(str(prefix)) + '\nwrite_setup_wrapper ' + shlex.quote(str(stage)) + ' ' + shlex.quote(str(final))
+            harness += '\nwrite_manager_wrappers ' + shlex.quote(str(stage)) + ' ' + shlex.quote(str(final))
             result = subprocess.run(['bash', '-c', harness], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+            upgrade = final / 'distribution/upgrade.sh'
+            upgrade.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+            upgrade.chmod(0o755)
+            args = subprocess.check_output([stage / 'bin/workspace-mcp-manager-upgrade', '--check'], text=True)
+            self.assertEqual(args.splitlines(), ['--account-home', str(home), '--prefix', str(prefix), '--check'])
             result = subprocess.run(['bash', str(stage / 'bin/workspace-mcp-manager-setup'), '--interactive'], input='4\n0\n0\n', text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(str(prefix), result.stdout)
